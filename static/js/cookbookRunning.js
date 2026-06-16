@@ -293,12 +293,32 @@ const BG_MONITOR_INTERVAL_MS = 5000;      // background task status poll
 const STALE_PROGRESS_MS = 5 * 60 * 1000;  // download with no progress this long = stale
 const STARTUP_STALE_PROGRESS_MS = 45 * 1000; // 0%-forever startup stall: retry much sooner
 
+// True when the serve process has exited and the retained scrollback shows no
+// sign it came back up afterward. A crashed/finished llama-server keeps BOTH
+// its earlier "server is listening on http://…" line AND the runner's
+// "=== Process exited with code N ===" marker in the tmux buffer, so a naive
+// ready-marker match would flip _serveReady and register a DEAD endpoint. Treat
+// the LAST exit marker as terminal unless a ready marker appears after it (a
+// relaunch within the same pane). KEEP IN SYNC with the Python mirror.
+function _serveExitedNotReady(flat) {
+  const exitRe = /=== Process exited with code -?\d+ ===/gi;
+  let lastExit = -1, m;
+  while ((m = exitRe.exec(flat))) lastExit = m.index;
+  if (lastExit < 0) return false;
+  const after = flat.slice(lastExit);
+  return !/server is listening on https?:\/\/|Application startup complete|Ollama API ready on port\s+\d+|generation throughput:\s*[\d.]+\s*tokens\/s|(?:GET|POST)\s+\/[^\s]*\s+HTTP\/[\d.]+"\s*2\d\d/i.test(after);
+}
+
 // ── Phase detection (mirrors Python _parse_serve_phase in cookbook_routes.py) ──
 // Single source of truth for serve task status. KEEP IN SYNC with the Python version.
 export function _parseServePhase(snapshot) {
   if (!snapshot) return {};
   // Strip newlines so tmux line-wrapping doesn't break regex matching
   const flat = snapshot.replace(/\s+/g, ' ');
+  // A serve whose process has exited is never "ready", even though its
+  // scrollback still holds the earlier listening/startup line — don't let a
+  // dead serve register an endpoint or overwrite its stopped/error status.
+  if (_serveExitedNotReady(flat)) return {};
   const loadMatches = [...flat.matchAll(/Loading safetensors.*?(\d+)%/g)];
   // "Downloading (incomplete total...)" tracks real aggregate bytes; prefer it
   // over "Fetching N files" which only counts fully-closed files and lags badly

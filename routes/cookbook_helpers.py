@@ -892,6 +892,23 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
         return {}
     # Strip newlines so tmux line-wrapping doesn't break regex matching
     flat = re.sub(r'\s+', ' ', snapshot)
+    # A serve whose process has exited is never "ready", even though its
+    # scrollback still holds the earlier "server is listening"/startup line. A
+    # crashed/finished llama-server keeps BOTH that line and the runner's
+    # "=== Process exited with code N ===" marker, so a naive ready match would
+    # overwrite a stopped/error status with "ready". Treat the LAST exit marker
+    # as terminal unless a ready marker appears after it (relaunch in same pane).
+    # KEEP IN SYNC with the JS mirror (_serveExitedNotReady in cookbookRunning.js).
+    _exit_iter = list(re.finditer(r'=== Process exited with code -?\d+ ===', flat))
+    if _exit_iter:
+        _after = flat[_exit_iter[-1].start():]
+        if not re.search(
+            r'server is listening on https?://|Application startup complete|'
+            r'Ollama API ready on port\s+\d+|generation throughput:\s*[\d.]+\s*tokens/s|'
+            r'(?:GET|POST)\s+/[^\s]*\s+HTTP/[\d.]+"\s*2\d\d',
+            _after, re.I,
+        ):
+            return {}
 
     load_matches = re.findall(r'Loading safetensors.*?(\d+)%', flat)
     # Prefer "Downloading (incomplete total...)" (real aggregate bytes) over
