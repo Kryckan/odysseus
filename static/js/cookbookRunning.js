@@ -26,7 +26,7 @@ function _statusLabel(status, type) {
 // every re-render. Returns { text, cls } where cls is appended after
 // "cookbook-task-status" ('' = the neutral loading style).
 function _taskBadge(task) {
-  if (task._unreachable && (task.status === 'running' || task._serveReady)) return { text: 'unreachable', cls: 'cookbook-task-error' };
+  if (task._unreachable && (task.status === 'running' || (task._serveReady && !_isTerminalStatus(task)))) return { text: 'unreachable', cls: 'cookbook-task-error' };
   if (task.type === 'serve' && task.status === 'running' && task.progress) {
     // Same green "running" pill — just with dynamic phase text, so it doesn't
     // read as a different status while the server is coming up.
@@ -2018,13 +2018,13 @@ export function _renderRunningTab() {
     if (existingIds.has(task.sessionId)) continue;
 
     const el = document.createElement('div');
-    el.className = 'cookbook-task' + (task._unreachable && (task.status === 'running' || task._serveReady) ? ' cookbook-task-unreachable' : '');
+    el.className = 'cookbook-task' + (task._unreachable && (task.status === 'running' || (task._serveReady && !_isTerminalStatus(task))) ? ' cookbook-task-unreachable' : '');
     el.dataset.taskId = task.sessionId;
     el.dataset.status = task.status;
     el.dataset.type = task.type || '';
 
     const _bdg = _taskBadge(task);
-    const _bdgTitle = (task._unreachable && (task.status === 'running' || task._serveReady)) ? ' title="Server not responding — it may have crashed"' : '';
+    const _bdgTitle = (task._unreachable && (task.status === 'running' || (task._serveReady && !_isTerminalStatus(task)))) ? ' title="Server not responding — it may have crashed"' : '';
     el.innerHTML = `
       <div class="cookbook-task-header">
         <span class="cookbook-task-type${(task.status === 'done' && task.type === 'download') ? ' cookbook-task-type-done' : ''}" data-type="${esc(task.type)}">${esc((task.status === 'done' && task.type === 'download') ? 'finished' : task.type)}</span>
