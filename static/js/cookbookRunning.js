@@ -3305,7 +3305,7 @@ let _bgMonitorInterval = null;
 async function _checkServeReachability() {
   let serveTasks;
   try {
-    serveTasks = _loadTasks().filter(t => t.type === 'serve' && _isTaskLive(t));  // incl. 'ready' -> keep probing
+    serveTasks = _loadTasks().filter(t => t.type === 'serve' && t.status !== 'queued' && _isTaskLive(t));  // started serves (incl. ready); skip not-yet-started 'queued'
   } catch { return; }
   if (!serveTasks.length) return;
   let eps = [], probe = {};
