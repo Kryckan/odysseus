@@ -421,13 +421,34 @@ export function _parseServePhase(snapshot) {
 // default-port serve isn't mistaken for 8000 — which would let `_nextAvailablePort`
 // hand 8080 to a second serve (collision) and make reachability probe the wrong
 // port. Mirrors the backend register path's port fallback.
-function _portFromCmd(cmd) {
+function _portFromCmd(cmd, opts = {}) {
   const c = cmd || '';
-  const m = c.match(/--port[=\s]+(\d+)/) || c.match(/(?:^|\s)-p[=\s]+(\d+)/);
+  const m = c.match(/--port[=\s]+(\d+)/)
+    || c.match(/(?:^|\s)-p[=\s]+(\d+)/)
+    || c.match(/(?:^|\s)OLLAMA_HOST=(?:https?:\/\/)?(?:\[[^\]]+\]|[^\s:]+):(\d+)/);
   if (m) return m[1];
+  if (opts.explicitOnly) return null;
   if (/ollama/i.test(c)) return '11434';
   if (/llama[-_]?server|llama[._]?cpp/i.test(c)) return '8080';
   return null;
+}
+
+function _serveEndpointForRegistration(cmd, snapshot, host, responsePort = null) {
+  const out = String(snapshot || '');
+  const explicitPort = _portFromCmd(cmd, { explicitOnly: true });
+  const snapshotPort = out.match(/(?:listening|running) on\s+https?:\/\/[^\s]*?:(\d+)/i)?.[1]
+    || out.match(/Uvicorn running on\D*?:(\d+)/i)?.[1]
+    || out.match(/running on\D*?:(\d+)/i)?.[1]
+    || out.match(/listening on\D*?:(\d+)/i)?.[1]
+    || out.match(/port[:=\s]+(\d+)/i)?.[1];
+  let port = explicitPort || snapshotPort || _portFromCmd(cmd) || (responsePort ? String(responsePort) : '') || '8000';
+  let baseUrl = `http://${host}:${port}/v1`;
+  const ollamaUrlMatch = String(snapshot || '').match(/Ollama API ready on port\s+\d+:\s*(http:\/\/[^\s]+)/i);
+  if (ollamaUrlMatch) {
+    const endpoint = _endpointFromAdvertisedUrl(ollamaUrlMatch[1], host, '11434');
+    if (endpoint) ({ host, port, baseUrl } = endpoint);
+  }
+  return { host, port, baseUrl };
 }
 
 function _nextAvailablePort() {
@@ -3226,27 +3247,8 @@ async function _reconnectTask(el, task) {
           task._endpointAddInFlight = true;
           let host = _connectHostFromRemote(task.remoteHost);
           const _regCmd = task.payload?._cmd || '';
-          const portMatch = _regCmd.match(/--port[=\s]+(\d+)/)
-            || _regCmd.match(/(?:^|\s)-p[=\s]+(\d+)/)
-            // Native llama-server (and uvicorn) log the bind as a full URL, e.g.
-            // "server is listening on http://127.0.0.1:8080". Parse the port from
-            // the URL — the `\D*?` forms below choke on the digits in the host.
-            || snapshot.match(/(?:listening|running) on\s+https?:\/\/[^\s]*?:(\d+)/i)
-            || snapshot.match(/Uvicorn running on\D*?:(\d+)/i)
-            || snapshot.match(/running on\D*?:(\d+)/i)
-            || snapshot.match(/listening on\D*?:(\d+)/i)
-            || snapshot.match(/port[:=\s]+(\d+)/i);
-          // Nothing parsed: default by backend, matching the backend register
-          // path — llama.cpp's llama-server binds 8080, Ollama 11434, else 8000.
-          let port = portMatch ? portMatch[1]
-            : (/ollama/i.test(_regCmd) ? '11434'
-              : (/llama[-_]?server|llama[._]?cpp/i.test(_regCmd) ? '8080' : '8000'));
-          let baseUrl = `http://${host}:${port}/v1`;
-          const ollamaUrlMatch = snapshot.match(/Ollama API ready on port\s+\d+:\s*(http:\/\/[^\s]+)/i);
-          if (ollamaUrlMatch) {
-            const endpoint = _endpointFromAdvertisedUrl(ollamaUrlMatch[1], host, '11434');
-            if (endpoint) ({ host, port, baseUrl } = endpoint);
-          }
+          let port, baseUrl;
+          ({ host, port, baseUrl } = _serveEndpointForRegistration(_regCmd, snapshot, host, task.port));
           fetch('/api/model-endpoints', { credentials: 'same-origin' })
             .then(r => r.json())
             .then(async (eps) => {
@@ -3744,42 +3746,36 @@ async function _pollBackgroundStatus() {
     for (const t of readyServes) {
       const localTasks = _loadTasks();
       const localTask = localTasks.find(lt => lt.sessionId === t.session_id);
-      if (localTask && localTask._endpointAdded) continue;
+      if (localTask && (localTask._endpointAdded || localTask._endpointAddInFlight)) continue;
 
       let host = _connectHostFromRemote(localTask?.remoteHost || t.remote);
-      const portMatch = localTask?.payload?._cmd?.match(/--port\s+(\d+)/)
-        || localTask?.payload?._cmd?.match(/OLLAMA_HOST=[^\s:]+:(\d+)/);
-      let port = portMatch ? portMatch[1] : '8000';
-      let baseUrl = `http://${host}:${port}/v1`;
       const snapshot = t.output || localTask?.output || '';
-      const ollamaUrlMatch = snapshot.match(/Ollama API ready on port\s+\d+:\s*(http:\/\/[^\s]+)/i);
-      if (ollamaUrlMatch) {
-        const endpoint = _endpointFromAdvertisedUrl(ollamaUrlMatch[1], host, '11434');
-        if (endpoint) ({ host, port, baseUrl } = endpoint);
-      }
-      const _isDiffusion = localTask?.payload?._cmd?.includes('diffusion_server');
+      const _cmd = localTask?.payload?._cmd || t.cmd || '';
+      let port, baseUrl;
+      ({ host, port, baseUrl } = _serveEndpointForRegistration(_cmd, snapshot, host, t.port));
+      const _isDiffusion = _cmd.includes('diffusion_server');
 
-      _updateTask(t.session_id, { _serveReady: true, _endpointAdded: true });
-      if (localTask) _autoSaveWorkingConfig(localTask);   // remember working settings (modal may be closed)
+      _updateTask(t.session_id, { _serveReady: true, _endpointAddInFlight: true });
 
       // Auto-detect function-calling support from the serve cmd.
       // vLLM emits OpenAI-style tool_calls only when launched with
       // `--enable-auto-tool-choice`; local-only models otherwise
       // hallucinate a fake [TOOL_CALL]...[/TOOL_CALL] text format
       // the backend can't parse.
-      const _cmd = localTask?.payload?._cmd || '';
       const _supportsTools = _cmd.includes('--enable-auto-tool-choice') || _isDiffusion === false && /(?:^|\s)(?:deepseek|gpt-[45o]|claude|gemini|qwen3|qwen2\.5|mixtral|llama-[34]|minimax|kimi|hermes|glm-4)/i.test(t.model);
 
       fetch('/api/model-endpoints', { credentials: 'same-origin' })
         .then(r => r.json())
         .then(eps => {
           const hostPort = `${host}:${port}`;
-          const existing = eps.find(e => e.base_url === baseUrl || e.base_url.includes(hostPort) || e.name === t.model);
+          const existing = eps.find(e => e.base_url === baseUrl || e.base_url.includes(hostPort));
           if (existing) {
             // Already registered — but it may be showing offline because
             // it was added while the server was still warming. Kick a
             // re-probe so it flips online without manual toggle.
             if (!(existing.models || []).length) _probeEndpointUntilOnline(existing.id, host, port);
+            _updateTask(t.session_id, { _endpointAdded: true });
+            if (localTask) _autoSaveWorkingConfig(localTask);   // remember working settings (modal may be closed)
             return null;
           }
           const fd = new FormData();
@@ -3793,6 +3789,8 @@ async function _pollBackgroundStatus() {
         })
         .then(async (res) => {
           if (res && res.ok) {
+            _updateTask(t.session_id, { _endpointAdded: true });
+            if (localTask) _autoSaveWorkingConfig(localTask);   // remember working settings (modal may be closed)
             uiModule.showToast(`Model endpoint added: ${host}:${port}`);
             const data = await res.json().catch(() => ({}));
             // A just-started server often can't answer the 1s add-time
@@ -3803,7 +3801,8 @@ async function _pollBackgroundStatus() {
             if (window.sessionModule?.updateModelPicker) window.sessionModule.updateModelPicker();
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => { _updateTask(t.session_id, { _endpointAddInFlight: false }); });
     }
 
     if (errorTasks.length > 0) {
