@@ -13046,6 +13046,62 @@ mark.doc-find-mark.current {
   padding: 0 4px !important;
 }
 .import-prompt-dismiss:hover { opacity: 1; background: none !important; }
+/* Endpoint-unreachable banner (above chatbar) — local model server is down */
+.endpoint-offline-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  /* ~80% of the chatbox (chatbox is max 800px), centered above it. `width`
+     is required because a flex item with `margin: 0 auto` otherwise shrinks
+     to its content (a tiny pill). */
+  width: 80%;
+  box-sizing: border-box;
+  max-width: 640px;
+  margin: 0 auto 6px;
+  padding: 9px 14px;
+  background: color-mix(in srgb, var(--red) 14%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--red) 35%, transparent);
+  border-left: 3px solid var(--red);
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg);
+  box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+  backdrop-filter: blur(12px);
+  animation: modal-enter 0.15s ease-out;
+}
+/* `display: flex` above has the same specificity as the global `.hidden`
+   { display:none } and comes later in the file, so it would otherwise keep a
+   hidden banner visible (as an empty bar). Two-class selector beats both. */
+.endpoint-offline-banner.hidden { display: none; }
+.endpoint-offline-banner .eob-msg { flex: 1; min-width: 0; }
+.endpoint-offline-banner .eob-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--red);
+  flex-shrink: 0;
+  box-shadow: 0 0 6px var(--red);
+}
+/* Greyed, "inactive-looking" composer while the endpoint is down — still fully
+   usable (purely visual; nothing is disabled). */
+.chat-input-bar.endpoint-offline {
+  /* Almost the background color so the composer reads as "not usable" (still
+     fully functional — purely visual). */
+  background: var(--bg);
+  border-color: color-mix(in srgb, var(--fg) 12%, transparent);
+}
+.endpoint-offline-banner button {
+  padding: 3px 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: none;
+  color: var(--fg);
+  cursor: pointer;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.endpoint-offline-banner button:hover { border-color: var(--fg); }
 .doc-selection-overlay {
   position: absolute;
   background: color-mix(in srgb, var(--red) 10%, transparent);
