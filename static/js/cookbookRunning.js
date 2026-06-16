@@ -1000,13 +1000,9 @@ function _ollamaUnloadCommand(task, outputText = '') {
 }
 
 function _endpointUrlForTask(task, outputText = '') {
-  if (_taskLooksOllama(task, outputText)) {
-    return _ollamaBaseUrlForTask(task, outputText) + '/v1';
-  }
+  if (task?._registeredBaseUrl) return task._registeredBaseUrl;
   const host = _connectHostFromRemote(task.remoteHost);
-  const portMatch = task.payload?._cmd?.match(/--port\s+(\d+)/);
-  const port = portMatch ? portMatch[1] : '8000';
-  return `http://${host}:${port}/v1`;
+  return _serveEndpointForRegistration(task.payload?._cmd || '', outputText, host).baseUrl;
 }
 
 // ── Wave animation ──
@@ -3261,7 +3257,8 @@ async function _reconnectTask(el, task) {
                 // refresh the picker (and probe until online) so the new model
                 // shows up without the user having to manually refresh.
                 task._endpointAdded = true;
-                _updateTask(task.sessionId, { _endpointAdded: true });
+                task._registeredBaseUrl = baseUrl;
+                _updateTask(task.sessionId, { _endpointAdded: true, _registeredBaseUrl: baseUrl });
                 _autoSaveWorkingConfig(task);   // endpoint live → remember these settings
                 if (window.modelsModule?.refreshModels) await window.modelsModule.refreshModels(true);
                 if (window.sessionModule?.updateModelPicker) window.sessionModule.updateModelPicker();
@@ -3283,7 +3280,8 @@ async function _reconnectTask(el, task) {
               if (res && res.ok) {
                 // Flip the flag only on confirmed success
                 task._endpointAdded = true;
-                _updateTask(task.sessionId, { _endpointAdded: true });
+                task._registeredBaseUrl = baseUrl;
+                _updateTask(task.sessionId, { _endpointAdded: true, _registeredBaseUrl: baseUrl });
                 _autoSaveWorkingConfig(task);   // endpoint live → remember these settings
                 uiModule.showToast(`Model endpoint added: ${host}:${port}`);
                 // Retry-probe until the warming server answers, so it
@@ -3774,7 +3772,7 @@ async function _pollBackgroundStatus() {
             // it was added while the server was still warming. Kick a
             // re-probe so it flips online without manual toggle.
             if (!(existing.models || []).length) _probeEndpointUntilOnline(existing.id, host, port);
-            _updateTask(t.session_id, { _endpointAdded: true });
+            _updateTask(t.session_id, { _endpointAdded: true, _registeredBaseUrl: baseUrl });
             if (localTask) _autoSaveWorkingConfig(localTask);   // remember working settings (modal may be closed)
             return null;
           }
@@ -3789,7 +3787,7 @@ async function _pollBackgroundStatus() {
         })
         .then(async (res) => {
           if (res && res.ok) {
-            _updateTask(t.session_id, { _endpointAdded: true });
+            _updateTask(t.session_id, { _endpointAdded: true, _registeredBaseUrl: baseUrl });
             if (localTask) _autoSaveWorkingConfig(localTask);   // remember working settings (modal may be closed)
             uiModule.showToast(`Model endpoint added: ${host}:${port}`);
             const data = await res.json().catch(() => ({}));
