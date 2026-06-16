@@ -26,7 +26,7 @@ function _statusLabel(status, type) {
 // every re-render. Returns { text, cls } where cls is appended after
 // "cookbook-task-status" ('' = the neutral loading style).
 function _taskBadge(task) {
-  if (task._unreachable && task.status === 'running') return { text: 'unreachable', cls: 'cookbook-task-error' };
+  if (task._unreachable && (task.status === 'running' || task._serveReady)) return { text: 'unreachable', cls: 'cookbook-task-error' };
   if (task.type === 'serve' && task.status === 'running' && task.progress) {
     // Same green "running" pill — just with dynamic phase text, so it doesn't
     // read as a different status while the server is coming up.
@@ -381,7 +381,7 @@ function _nextAvailablePort() {
   const presets = _loadPresets();
   const usedPorts = new Set();
   tasks.forEach(t => {
-    if (t.type === 'serve' && (t.status === 'running' || t.status === 'queued')) {
+    if (t.type === 'serve' && _isTaskLive(t)) {  // incl. 'ready' serves — else their port gets reused -> collision
       const m = t.payload?._cmd?.match(/--port\s+(\d+)/);
       if (m) usedPorts.add(parseInt(m[1]));
     }
@@ -1973,13 +1973,13 @@ export function _renderRunningTab() {
     if (existingIds.has(task.sessionId)) continue;
 
     const el = document.createElement('div');
-    el.className = 'cookbook-task' + (task._unreachable && task.status === 'running' ? ' cookbook-task-unreachable' : '');
+    el.className = 'cookbook-task' + (task._unreachable && (task.status === 'running' || task._serveReady) ? ' cookbook-task-unreachable' : '');
     el.dataset.taskId = task.sessionId;
     el.dataset.status = task.status;
     el.dataset.type = task.type || '';
 
     const _bdg = _taskBadge(task);
-    const _bdgTitle = (task._unreachable && task.status === 'running') ? ' title="Server not responding — it may have crashed"' : '';
+    const _bdgTitle = (task._unreachable && (task.status === 'running' || task._serveReady)) ? ' title="Server not responding — it may have crashed"' : '';
     el.innerHTML = `
       <div class="cookbook-task-header">
         <span class="cookbook-task-type${(task.status === 'done' && task.type === 'download') ? ' cookbook-task-type-done' : ''}" data-type="${esc(task.type)}">${esc((task.status === 'done' && task.type === 'download') ? 'finished' : task.type)}</span>
@@ -1989,7 +1989,7 @@ export function _renderRunningTab() {
         <span class="cookbook-task-status ${_bdg.cls}"${_bdgTitle}>${esc(_bdg.text)}</span>
         <button class="cookbook-task-menu-btn" title="Actions">&#8942;</button>
       </div>
-      <div class="cookbook-task-sub"><span class="cookbook-task-session">${esc(task.sessionId)}</span><span class="cookbook-task-uptime" style="display:${((task.type === 'serve' || task.type === 'download') && task.status === 'running') ? '' : 'none'}"></span>${(task.type === 'download') ? `<span class="cookbook-task-dldir" title="Download destination" style="font-size:9px;color:var(--fg-muted);font-family:'Fira Code',monospace;opacity:0.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40ch;">Dir: ${esc(task.payload?.local_dir || '~/.cache/huggingface/hub')}</span>` : ''}</div>
+      <div class="cookbook-task-sub"><span class="cookbook-task-session">${esc(task.sessionId)}</span><span class="cookbook-task-uptime" style="display:${((task.type === 'serve' || task.type === 'download') && (task.status === 'running' || task._serveReady)) ? '' : 'none'}"></span>${(task.type === 'download') ? `<span class="cookbook-task-dldir" title="Download destination" style="font-size:9px;color:var(--fg-muted);font-family:'Fira Code',monospace;opacity:0.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40ch;">Dir: ${esc(task.payload?.local_dir || '~/.cache/huggingface/hub')}</span>` : ''}</div>
       <div class="cookbook-output-wrap cookbook-task-collapsible${_mobileCollapseDefault ? ' cookbook-task-collapsed' : ''}"><pre class="cookbook-output-pre">${esc(task.output || '')}</pre><button type="button" class="copy-code cookbook-output-copy"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
     `;
 
@@ -2003,7 +2003,7 @@ export function _renderRunningTab() {
     }
 
     const _uptimeEl = el.querySelector('.cookbook-task-uptime');
-    if (_uptimeEl && (task.type === 'serve' || task.type === 'download') && task.status === 'running') {
+    if (_uptimeEl && (task.type === 'serve' || task.type === 'download') && (task.status === 'running' || task._serveReady)) {
       const _startedAt = task.ts || Date.now();
       const _prefix = task.type === 'download' ? 'downloading' : 'uptime';
       el._uptimeInterval = setInterval(() => {
