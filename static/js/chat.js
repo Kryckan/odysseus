@@ -5152,6 +5152,11 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     continueFrom,
     _appendViewReportLink,
     hasActiveStream,
+    // Let the session switcher re-evaluate the endpoint banner: changing chats
+    // from the sidebar fires no model-picked/focus event, but the active
+    // endpoint can change immediately, so a stale offline/error banner would
+    // otherwise linger until the ~10s poll.
+    refreshEndpointBanner: (force) => { try { _refreshEndpointBanner(force); } catch (_) {} },
   };
 
   // Single delegated handler for tool-call fold/expand. One listener on
