@@ -262,6 +262,10 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       const url = sessionModule.getCurrentEndpointUrl && sessionModule.getCurrentEndpointUrl();
       if (!url) { _setEndpointBanner('none'); return; }  // no model connected/selected → say so proactively
       const probe = await _probeCurrentEndpointStatus(url);
+      // The selected model/endpoint can change while we await the probe (model
+      // switch), or a send may have failed and set a forced state — don't apply
+      // this now-stale result over it.
+      if (_eobForced || (sessionModule.getCurrentEndpointUrl && sessionModule.getCurrentEndpointUrl()) !== url) return;
       if (probe && probe.unprobeable) {
         _setEndpointBanner(false);                            // can't determine (non-admin / models fetch failed) -> stay quiet
       } else if (probe && probe.alive === false) {
