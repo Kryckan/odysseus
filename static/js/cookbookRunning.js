@@ -74,21 +74,25 @@ function _canClearTask(task) {
 
 // A still-"live" task: running/queued, or a serve that has reached
 // `ready`/`unreachable` (still a running process, just past startup). Used by
-// the active-count badge and Stop-all so a `ready` serve stays counted and
-// stoppable (mirrors _canClearTask above, which treats a ready serve as
-// not-finished). Without this, the #6 ready-marker made serves uncountable
-// and unstoppable.
+// the active-count badge and port reservation. Without this, the #6
+// ready-marker made serves uncountable and allowed port reuse.
 function _isTaskLive(task) {
   if (!task) return false;
   // A serve that has terminated (exited / crashed / stopped) is NOT live, even
   // though `_serveReady` stays sticky-true from when it was up. Without this an
-  // exited serve keeps counting in the active badge, keeps Stop-all churning,
-  // and — worst — reserves its port in `_nextAvailablePort`, blocking a
-  // relaunch on the same port after a crash/stop.
+  // exited serve keeps counting in the active badge and reserves its port in
+  // `_nextAvailablePort`, blocking a relaunch on the same port after a
+  // crash/stop.
   if (_isTerminalStatus(task)) return false;
   if (task.status === 'running' || task.status === 'queued') return true;
   if (task.type === 'serve' && (task.status === 'ready' || task._serveReady || task.status === 'unreachable')) return true;
   return false;
+}
+
+// Live and actually started. Queued tasks still count as active/reserve ports,
+// but Stop and Stop all should not cancel downloads that have not started yet.
+function _isTaskStoppable(task) {
+  return _isTaskLive(task) && task.status !== 'queued';
 }
 
 function _clearPillLabel(task) {
@@ -310,32 +314,43 @@ const BG_MONITOR_INTERVAL_MS = 5000;      // background task status poll
 const STALE_PROGRESS_MS = 5 * 60 * 1000;  // download with no progress this long = stale
 const STARTUP_STALE_PROGRESS_MS = 45 * 1000; // 0%-forever startup stall: retry much sooner
 
-// True when the serve process has exited and the retained scrollback shows no
-// sign it came back up afterward. A crashed/finished llama-server keeps BOTH
-// its earlier "server is listening on http://…" line AND the runner's
-// "=== Process exited with code N ===" marker in the tmux buffer, so a naive
-// ready-marker match would flip _serveReady and register a DEAD endpoint. Treat
-// the LAST exit marker as terminal unless a ready marker appears after it (a
-// relaunch within the same pane). KEEP IN SYNC with the Python mirror.
-function _serveExitedNotReady(flat) {
+// Return null if there is no exit marker, '' if the last exit marker is
+// terminal, or the post-exit output when a relaunch has ready/running activity.
+// A crashed/finished llama-server keeps BOTH its earlier "server is listening
+// on http://…" line AND the runner's "=== Process exited with code N ==="
+// marker in the tmux buffer, so parsing must ignore stale pre-exit markers.
+// KEEP IN SYNC with the Python mirror.
+function _servePostExitActivity(flat) {
   const exitRe = /=== Process exited with code -?\d+ ===/gi;
-  let lastExit = -1, m;
-  while ((m = exitRe.exec(flat))) lastExit = m.index;
-  if (lastExit < 0) return false;
-  const after = flat.slice(lastExit);
-  return !/server is listening on https?:\/\/|Application startup complete|Ollama API ready on port\s+\d+|generation throughput:\s*[\d.]+\s*tokens\/s|(?:GET|POST)\s+\/[^\s]*\s+HTTP\/[\d.]+"\s*2\d\d/i.test(after);
+  let lastExitEnd = -1, m;
+  while ((m = exitRe.exec(flat))) lastExitEnd = m.index + m[0].length;
+  if (lastExitEnd < 0) return null;
+  const after = flat.slice(lastExitEnd);
+  if (
+    /server is listening on https?:\/\/|Application startup complete|Ollama API ready on port\s+\d+|generation throughput:\s*[\d.]+\s*tokens\/s|(?:GET|POST)\s+\/[^\s]*\s+HTTP\/[\d.]+"\s*2\d\d|Loading safetensors.*?\d+%|Loading weights took|Downloading.*?\d+%|Fetching.*?\d+%|\[\s*\d{1,3}%\]\s*(?:Building|Linking)|Cloning into ['"]?llama\.cpp|building from source|Native llama-server not found|CMAKE_BUILD_TYPE|Detecting CXX|Found Threads|Including CPU backend|CUDA nvcc found|building llama-server/i.test(after)
+    || /GPU KV cache(?! usage)/i.test(after)
+  ) {
+    return after;
+  }
+  return '';
 }
 
-// ── Phase detection (mirrors Python _parse_serve_phase in cookbook_routes.py) ──
+function _serveExitedNotReady(flat) {
+  return _servePostExitActivity(flat) === '';
+}
+
+// ── Phase detection (mirrors Python _parse_serve_phase in cookbook_helpers.py) ──
 // Single source of truth for serve task status. KEEP IN SYNC with the Python version.
 export function _parseServePhase(snapshot) {
   if (!snapshot) return {};
   // Strip newlines so tmux line-wrapping doesn't break regex matching
-  const flat = snapshot.replace(/\s+/g, ' ');
+  let flat = snapshot.replace(/\s+/g, ' ');
   // A serve whose process has exited is never "ready", even though its
   // scrollback still holds the earlier listening/startup line — don't let a
   // dead serve register an endpoint or overwrite its stopped/error status.
-  if (_serveExitedNotReady(flat)) return {};
+  const postExitActivity = _servePostExitActivity(flat);
+  if (postExitActivity === '') return {};
+  if (postExitActivity) flat = postExitActivity;
   const loadMatches = [...flat.matchAll(/Loading safetensors.*?(\d+)%/g)];
   // "Downloading (incomplete total...)" tracks real aggregate bytes; prefer it
   // over "Fetching N files" which only counts fully-closed files and lags badly
@@ -1948,7 +1963,7 @@ export function _renderRunningTab() {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();  // don't toggle the section collapse
       const host = btn.dataset.stopServer;
-      const running = _loadTasks().filter(t => (t.remoteHost || '') === host && _isTaskLive(t));
+      const running = _loadTasks().filter(t => (t.remoteHost || '') === host && _isTaskStoppable(t));
       if (!running.length) { uiModule.showToast(`Nothing running on ${_serverName(host)}`); return; }
       if (!await window.styledConfirm(`Stop ${running.length} running task${running.length > 1 ? 's' : ''} on ${_serverName(host)}?`, { confirmText: 'Stop all' })) return;
       // Mark every task as user-stopped BEFORE firing the kills so that the
@@ -2261,7 +2276,7 @@ export function _renderRunningTab() {
         if (task.status !== 'running' && task.status !== 'queued') {
           items.push({ group: 'run', label: 'Reconnect tmux', action: 'reconnect' });
         }
-        if (_isTaskLive(task)) {
+        if (_isTaskStoppable(task)) {
           items.push({ group: 'run', label: 'Stop', action: 'stop', danger: true });
         }
         items.push({ group: 'run', label: 'Restart', action: 'retry' });

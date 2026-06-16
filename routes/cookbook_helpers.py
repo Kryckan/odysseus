@@ -897,18 +897,25 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
     # crashed/finished llama-server keeps BOTH that line and the runner's
     # "=== Process exited with code N ===" marker, so a naive ready match would
     # overwrite a stopped/error status with "ready". Treat the LAST exit marker
-    # as terminal unless a ready marker appears after it (relaunch in same pane).
-    # KEEP IN SYNC with the JS mirror (_serveExitedNotReady in cookbookRunning.js).
+    # as terminal unless a ready/running marker appears after it (relaunch in
+    # same pane). KEEP IN SYNC with the JS mirror in cookbookRunning.js.
     _exit_iter = list(re.finditer(r'=== Process exited with code -?\d+ ===', flat))
     if _exit_iter:
-        _after = flat[_exit_iter[-1].start():]
-        if not re.search(
+        _after = flat[_exit_iter[-1].end():]
+        _post_exit_activity = re.search(
             r'server is listening on https?://|Application startup complete|'
             r'Ollama API ready on port\s+\d+|generation throughput:\s*[\d.]+\s*tokens/s|'
-            r'(?:GET|POST)\s+/[^\s]*\s+HTTP/[\d.]+"\s*2\d\d',
+            r'(?:GET|POST)\s+/[^\s]*\s+HTTP/[\d.]+"\s*2\d\d|'
+            r'Loading safetensors.*?\d+%|Loading weights took|Downloading.*?\d+%|'
+            r'Fetching.*?\d+%|\[\s*\d{1,3}%\]\s*(?:Building|Linking)|'
+            r'Cloning into [\'"]?llama\.cpp|building from source|'
+            r'Native llama-server not found|CMAKE_BUILD_TYPE|Detecting CXX|'
+            r'Found Threads|Including CPU backend|CUDA nvcc found|building llama-server',
             _after, re.I,
-        ):
+        ) or re.search(r'GPU KV cache(?! usage)', _after, re.I)
+        if not _post_exit_activity:
             return {}
+        flat = _after
 
     load_matches = re.findall(r'Loading safetensors.*?(\d+)%', flat)
     # Prefer "Downloading (incomplete total...)" (real aggregate bytes) over
@@ -946,6 +953,18 @@ def _parse_serve_phase(snapshot: str, task_type: str = "serve") -> dict:
     # running-marker below — both lines are present in the scrollback once it's up.
     if re.search(r'server is listening on https?://', flat, re.I):
         return {"phase": "ready", "status": "ready"}
+    llama_build_matches = re.findall(r'\[\s*(\d{1,3})%\]\s*(?:Building|Linking)', flat, re.I)
+    if llama_build_matches:
+        pct = min(100, int(llama_build_matches[-1]))
+        return {"phase": f"building llama.cpp {pct}%", "status": "running", "pct": pct}
+    if re.search(r'Native llama-server not found|building from source', flat, re.I):
+        if re.search(r'Cloning into [\'"]?llama\.cpp', flat, re.I) and not re.search(r'Receiving objects:\s*100%', flat, re.I):
+            return {"phase": "cloning llama.cpp", "status": "running"}
+        if re.search(r'Configuring incomplete|CMake Error', flat, re.I):
+            return {}
+        if re.search(r'CMAKE_BUILD_TYPE|Detecting CXX|Found Threads|Including CPU backend|CUDA nvcc found|building llama-server', flat, re.I):
+            return {"phase": "configuring llama.cpp", "status": "running"}
+        return {"phase": "building llama.cpp", "status": "running"}
     if "Loading weights took" in flat:
         return {"phase": "initializing", "status": "running"}
     # "GPU KV cache" alone (during allocation) — not "GPU KV cache usage" (runtime log)
