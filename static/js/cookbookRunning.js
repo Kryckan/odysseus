@@ -162,6 +162,7 @@ function _terminalInstallDiagnosis(task, outputText) {
       message: `${pkg ? '"' + pkg + '"' : 'A package'}'s install metadata is corrupted (no RECORD file), so pip cannot replace it. Until it is repaired, every install that touches ${name} fails with "uninstall-no-record-file" — even one at a time. This is usually left behind by an interrupted or concurrent install.`,
       suggestion: `Suggested action: in this environment's site-packages, delete the orphaned ${name}-*.dist-info folder, then reinstall ${name}. Avoid starting more than one install at the same time.`,
       fixes: [],
+      noServeEdit: true,
     };
   }
   return null;
