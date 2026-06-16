@@ -3139,9 +3139,14 @@ def setup_cookbook_routes() -> APIRouter:
             phase_info = _parse_serve_phase(full_snapshot, task_type) if (task_type == "serve" and full_snapshot) else {}
             if phase_info.get("status") == "ready":
                 status = "ready"
+            elif phase_info.get("status") == "running" and status in {"error", "stopped"}:
+                # A serve relaunched in a reused pane (exit marker followed by fresh
+                # build/load activity) parses as 'running'; honor it so the warm-up
+                # isn't shown as error/stopped until it reaches ready.
+                status = "running"
             serve_phase = phase_info.get("phase", "")
             diagnosis = _diagnose_serve_output(full_snapshot) if task_type == "serve" and full_snapshot else None
-            if diagnosis and status in {"running", "unknown", "stopped"} and phase_info.get("status") != "ready":
+            if diagnosis and status in {"running", "unknown", "stopped"} and phase_info.get("status") not in {"ready", "running"}:
                 status = "error"
             if download_zero_files:
                 diagnosis = {"message": "No matching files were downloaded. The model repo or filename/quant pattern may be wrong (for example a ':Q4_K_M' tag that does not exist in the repo). Check the repo and the include/quant pattern."}
