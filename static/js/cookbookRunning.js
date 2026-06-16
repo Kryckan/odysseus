@@ -3384,8 +3384,12 @@ async function _checkServeReachability() {
   } catch { return; }
   for (const task of serveTasks) {
     const host = _connectHostFromRemote(task.remoteHost);
-    const port = _portFromCmd(task.payload?._cmd) || '8000';
-    const baseUrl = `http://${host}:${port}/v1`;
+    // Prefer the URL the endpoint was actually registered with — registration
+    // can use a port discovered from the serve output/response (e.g. the Ollama
+    // runner bumping 11434 -> 11435 when 11434 is busy) that _portFromCmd alone
+    // wouldn't know about. Fall back to the same resolver registration uses.
+    const baseUrl = task._registeredBaseUrl
+      || _serveEndpointForRegistration(task.payload?._cmd || '', task.output || '', host).baseUrl;
     const ep = (eps || []).find(e => e.base_url === baseUrl);
     if (!ep) continue;                       // not registered yet — can't judge
     const pr = probe[ep.id];
