@@ -2261,7 +2261,7 @@ export function _renderRunningTab() {
         if (task.status !== 'running' && task.status !== 'queued') {
           items.push({ group: 'run', label: 'Reconnect tmux', action: 'reconnect' });
         }
-        if (task.status === 'running') {
+        if (_isTaskLive(task)) {
           items.push({ group: 'run', label: 'Stop', action: 'stop', danger: true });
         }
         items.push({ group: 'run', label: 'Restart', action: 'retry' });
