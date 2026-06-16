@@ -61,6 +61,19 @@ function _canClearTask(task) {
   return ['done', 'stopped', 'error', 'crashed', 'failed'].includes(task.status);
 }
 
+// A still-"live" task: running/queued, or a serve that has reached
+// `ready`/`unreachable` (still a running process, just past startup). Used by
+// the active-count badge and Stop-all so a `ready` serve stays counted and
+// stoppable (mirrors _canClearTask above, which treats a ready serve as
+// not-finished). Without this, the #6 ready-marker made serves uncountable
+// and unstoppable.
+function _isTaskLive(task) {
+  if (!task) return false;
+  if (task.status === 'running' || task.status === 'queued') return true;
+  if (task.type === 'serve' && (task.status === 'ready' || task._serveReady || task.status === 'unreachable')) return true;
+  return false;
+}
+
 function _clearPillLabel(task) {
   if (_downloadOutputLooksActive(task)) return 'reconnect';
   return 'clear';
@@ -1671,8 +1684,7 @@ export function _renderRunningTab() {
   // 'crashed' (before auto-reconnect catches it) would read as "Running 0"
   // even when the model is actively downloading on the host.
   const activeCount = tasks.filter(t =>
-    t.status === 'running'
-    || t.status === 'queued'
+    _isTaskLive(t)
     || _downloadOutputLooksActive(t)
   ).length;
   const activeCountHtml = activeCount ? ` <span class="cookbook-tab-count">${activeCount}</span>` : '';
@@ -1814,7 +1826,7 @@ export function _renderRunningTab() {
       // every task on this server is still running (nothing finished to
       // clear yet) — the previous behavior looked like the button was dead.
       if (!toRemove.length) {
-        const stillRunning = allTasks.filter(t => (t.remoteHost || '') === host && t.status === 'running').length;
+        const stillRunning = allTasks.filter(t => (t.remoteHost || '') === host && _isTaskLive(t)).length;
         const _msg = stillRunning
           ? `No finished tasks on ${_serverName(host)} — ${stillRunning} still running. Stop them first to clear.`
           : `No finished tasks on ${_serverName(host)}.`;
@@ -1857,7 +1869,7 @@ export function _renderRunningTab() {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();  // don't toggle the section collapse
       const host = btn.dataset.stopServer;
-      const running = _loadTasks().filter(t => (t.remoteHost || '') === host && t.status === 'running');
+      const running = _loadTasks().filter(t => (t.remoteHost || '') === host && _isTaskLive(t));
       if (!running.length) { uiModule.showToast(`Nothing running on ${_serverName(host)}`); return; }
       if (!await window.styledConfirm(`Stop ${running.length} running task${running.length > 1 ? 's' : ''} on ${_serverName(host)}?`, { confirmText: 'Stop all' })) return;
       // Mark every task as user-stopped BEFORE firing the kills so that the
