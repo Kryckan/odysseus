@@ -1167,15 +1167,24 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         }
         typewriterInto(holder.querySelector('.body'), errText);
         enableResearchBtn();
-        // Surface endpoint failures in the banner: a 5xx = server error; a 4xx
-        // that says the endpoint is gone/removed = the serve was stopped.
+        // Surface MODEL-ENDPOINT failures in the banner — but not a generic
+        // backend 500. This pre-stream HTTP error is the Odysseus backend's
+        // response (RAG / context / DB errors land here too); a true endpoint
+        // failure usually arrives via the streamed SSE error below or the probe.
+        // So only force the banner for: a 4xx whose text says the endpoint is
+        // gone, a gateway status (502/503/504 = upstream is down), or a 5xx whose
+        // text is endpoint/connection-specific. For a bare, ambiguous 500 just
+        // re-probe — it shows 'offline' only if the endpoint truly is unreachable.
         const _eobUrl = (sessionModule.getCurrentEndpointUrl && sessionModule.getCurrentEndpointUrl()) || '';
-        if (res.status >= 500) {
-          _eobForced = { mode: 'error', status: res.status, url: _eobUrl };
-        } else if (/endpoint was removed|no longer available|Pick another model|no model server|endpoint.*not found/i.test(errText)) {
+        const _endpointErr = /upstream|bad gateway|gateway timeout|service unavailable|connection refused|cannot connect|failed to connect|econnrefused|unreachable|no model server|model server/i;
+        const _isGatewayErr = res.status === 502 || res.status === 503 || res.status === 504;
+        if (/endpoint was removed|no longer available|Pick another model|no model server|endpoint.*not found/i.test(errText)) {
           _eobForced = { mode: 'gone', url: _eobUrl };
+        } else if (_isGatewayErr || (res.status >= 500 && _endpointErr.test(errText))) {
+          _eobForced = { mode: 'error', status: res.status, url: _eobUrl };
         }
         if (_eobForced) { try { _refreshEndpointBanner(true); } catch {} }
+        else if (res.status >= 500) { try { _refreshEndpointBanner(); } catch {} }
         return;
       }
 
