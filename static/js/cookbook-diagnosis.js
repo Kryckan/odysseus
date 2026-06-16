@@ -583,10 +583,9 @@ export const ERROR_PATTERNS = [
     // Python, e.g. basicsr on 3.13). This is an install problem, NOT a serve
     // problem, so it must never suggest killing vLLM.
     match: (text) => {
-      if (!/(?:python3?\s+-m\s+)?pip install\b/i.test(text)) return false;
       const TAIL = text.slice(-6000);
-      // A serve script can contain a fallback `pip install` and then start
-      // serving fine — don't flag a stale build error once the server is up.
+      // A serve script can run a fallback build and then start serving fine —
+      // don't flag a stale build error once the server is up.
       if (/Application startup complete|"(?:GET|POST)\s+\/v1\/[^"]+ HTTP\/[\d.]+"\s*2\d\d|Uvicorn running on|server is listening on https?:\/\//i.test(TAIL)) return false;
       return /Failed to build\b|subprocess-exited-with-error|Could not build wheels|metadata-generation-failed/i.test(TAIL);
     },
