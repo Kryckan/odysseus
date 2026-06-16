@@ -328,6 +328,13 @@ export function _parseServePhase(snapshot) {
   if (/Ollama API ready on port\s+\d+/i.test(flat)) {
     return { phase: 'ready', status: 'ready' };
   }
+  // Native llama.cpp llama-server: ready once it logs its listening address.
+  // Must precede the build/loading running-markers below (all present in the
+  // scrollback once up). Mirrors the backend _parse_serve_phase fix (#6); this
+  // is what flips task._serveReady -> auto-proxy registers the endpoint.
+  if (/server is listening on https?:\/\//i.test(flat)) {
+    return { phase: 'ready', status: 'ready' };
+  }
   const llamaBuildMatches = [...flat.matchAll(/\[\s*(\d{1,3})%\]\s*(?:Building|Linking)/gi)];
   if (llamaBuildMatches.length) {
     const pct = Math.min(100, parseInt(llamaBuildMatches[llamaBuildMatches.length - 1][1], 10));
@@ -558,6 +565,7 @@ function _serveOutputLooksReady(task) {
   return !!task?._serveReady
     || /Application startup complete/i.test(out)
     || /Ollama API ready on port\s+\d+/i.test(out)
+    || /server is listening on https?:\/\//i.test(out)
     || /(?:GET|POST)\s+\/[^\s]*\s+HTTP\/[\d.]+"\s*2\d\d/i.test(out);
 }
 
