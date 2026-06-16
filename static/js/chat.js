@@ -174,6 +174,118 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     return probes[item.endpoint_id] || null;
   }
 
+  // ── Endpoint-reachability banner (above the composer) ────────────────────
+  // Shows a red banner when the selected LOCAL model's serving endpoint is
+  // unreachable, so the user isn't surprised by a 503 only after sending.
+  // Reuses _probeCurrentEndpointStatus (probe-local, server-cached 8s). Cloud
+  // endpoints and non-admins resolve to null → banner stays hidden (fail-safe).
+  let _eobInFlight = false;
+  let _eobInterval = null;
+  // Sticky state from the last failed send (the ground truth — a reachability
+  // probe can't resolve an endpoint that was removed when its serve stopped).
+  // { mode:'offline'|'error'|'gone', status? }. Cleared on success / model switch.
+  let _eobForced = null;
+
+  // Local/private-IP endpoint? (mirrors the backend's local detection.) A local
+  // endpoint we can't reach reads as "down"; a cloud endpoint (which probe-local
+  // doesn't cover) returns null too but is assumed up, so we stay quiet for it.
+  function _isLocalEndpointUrl(u) {
+    try {
+      const h = new URL(u).hostname.toLowerCase();
+      return h === 'localhost' || h === '0.0.0.0' || h.endsWith('.local')
+        || /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h)
+        || /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+        || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h);
+    } catch { return false; }
+  }
+
+  // mode: false (hide) | 'none' (no model) | 'offline' (unreachable) | 'error' (5xx) | 'gone' (removed)
+  function _setEndpointBanner(mode, modelName, status) {
+    const el = document.getElementById('endpoint-offline-banner');
+    const bar = document.querySelector('.chat-input-bar');
+    if (!el) return;
+    if (!mode) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      el.dataset.eobKey = '';
+      if (bar) bar.classList.remove('endpoint-offline');
+      return;
+    }
+    const who = modelName ? '"' + modelName + '"' : 'The selected model';
+    let text;
+    if (mode === 'error') {
+      text = who + ' returned a server error (HTTP ' + (status || '5xx') + '). The server is up but the request failed - check its serve settings in the Cookbook, or try again.';
+    } else if (mode === 'gone') {
+      text = who + "'s endpoint is no longer available - it was stopped or removed. Restart it in the Cookbook, or pick another model.";
+    } else if (mode === 'none') {
+      text = 'No model is connected. Start a downloaded model in the Cookbook, or pick one in the selector.';
+    } else {
+      text = who + " isn't responding. Its server may be stopped - start it in the Cookbook, or pick a model that's running.";
+    }
+    const key = mode + '|' + (modelName || '') + '|' + (status || '');
+    // Only rebuild when first showing or the state changed (avoid churn on poll).
+    if (el.classList.contains('hidden') || el.dataset.eobKey !== key) {
+      el.dataset.eobKey = key;
+      el.innerHTML =
+        '<span class="eob-dot" aria-hidden="true"></span>'
+        + '<span class="eob-msg"></span>'
+        + '<button type="button" class="eob-retry">Retry</button>'
+        + '<button type="button" class="eob-cookbook">Open Cookbook</button>';
+      // textContent (not innerHTML) so a model name can't inject markup.
+      el.querySelector('.eob-msg').textContent = text;
+      el.querySelector('.eob-retry').addEventListener('click', async (ev) => {
+        const btn = ev.currentTarget;
+        if (btn) btn.disabled = true;
+        _eobForced = null;
+        // Re-fetch the model list (force, busting the cache) so a serve that was
+        // just (re)started is picked up, then re-evaluate the banner.
+        try { await window.modelsModule?.refreshModels?.(true); } catch (_) {}
+        try { await _refreshEndpointBanner(true); } catch (_) {}
+        if (btn) btn.disabled = false;
+      });
+      el.querySelector('.eob-cookbook').addEventListener('click', () => {
+        document.getElementById('tool-cookbook-btn')?.click();
+      });
+    }
+    el.classList.remove('hidden');
+    if (bar) bar.classList.add('endpoint-offline');  // greyed but still usable
+  }
+
+  async function _refreshEndpointBanner(force) {
+    if (_eobInFlight && !force) return;
+    _eobInFlight = true;
+    try {
+      const model = sessionModule.getCurrentModel && sessionModule.getCurrentModel();
+      // A failed send wins — show it regardless of the probe (the probe can't
+      // resolve an endpoint that was deleted when its serve was stopped).
+      if (_eobForced) { _setEndpointBanner(_eobForced.mode, model, _eobForced.status); return; }
+      const url = sessionModule.getCurrentEndpointUrl && sessionModule.getCurrentEndpointUrl();
+      if (!url) { _setEndpointBanner('none'); return; }  // no model connected/selected → say so proactively
+      const probe = await _probeCurrentEndpointStatus(url);
+      if (probe && probe.alive === false) {
+        _setEndpointBanner('offline', model);                 // registered but unreachable
+      } else if (!probe && _isLocalEndpointUrl(url)) {
+        // A LOCAL endpoint we can't confirm (stopped / deleted / unreachable)
+        // is, to the user, simply down — surface it proactively.
+        _setEndpointBanner('offline', model);
+      } else {
+        _setEndpointBanner(false);                            // reachable, or a cloud endpoint
+      }
+    } catch (_) {
+      _setEndpointBanner(false);
+    } finally {
+      _eobInFlight = false;
+    }
+  }
+
+  function _startEndpointBannerPolling() {
+    if (_eobInterval) return;
+    _refreshEndpointBanner();
+    _eobInterval = setInterval(() => {
+      if (document.visibilityState === 'visible' && !isStreaming) _refreshEndpointBanner();
+    }, 10000);
+  }
+
   /**
    * Initialize with dependencies
    */
@@ -1019,8 +1131,8 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         let errText = `Error ${res.status}`;
         try {
           const errBody = await res.text();
-          // Parse nested JSON error if present
-          const m = errBody.match(/"message"\s*:\s*"([^"]+)"/);
+          // Parse nested JSON error if present ("message" or FastAPI "detail")
+          const m = errBody.match(/"message"\s*:\s*"([^"]+)"/) || errBody.match(/"detail"\s*:\s*"([^"]+)"/);
           if (m) errText = m[1].replace(/\\"/g, '"');
           else if (errBody.length < 200) errText = errBody;
         } catch {}
@@ -1043,6 +1155,14 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         }
         typewriterInto(holder.querySelector('.body'), errText);
         enableResearchBtn();
+        // Surface endpoint failures in the banner: a 5xx = server error; a 4xx
+        // that says the endpoint is gone/removed = the serve was stopped.
+        if (res.status >= 500) {
+          _eobForced = { mode: 'error', status: res.status };
+        } else if (/endpoint was removed|no longer available|Pick another model|no model server|endpoint.*not found/i.test(errText)) {
+          _eobForced = { mode: 'gone' };
+        }
+        if (_eobForced) { try { _refreshEndpointBanner(true); } catch {} }
         return;
       }
 
@@ -1051,6 +1171,10 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       const _chatLog = document.getElementById('chat-history');
       if (_chatLog) _chatLog.setAttribute('aria-busy', 'true');
 
+      // Stream connected → endpoint reachable and the request succeeded;
+      // clear any error flag and hide the banner.
+      _eobForced = null;
+      try { _setEndpointBanner(false); } catch {}
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -1397,6 +1521,13 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                 console.error('Stream error:', errMsg);
                 if (spinner && spinner.element) spinner.destroy();
                 typewriterInto(roundHolder.querySelector('.body'), errMsg);
+                // The upstream model server can fail mid-stream with a 5xx while
+                // /api/chat_stream itself returns 200, so the HTTP-status hook
+                // never sees it. Surface it in the endpoint banner from here too.
+                if ((json.status || 0) >= 500 || /\boutage\b|HTTP 5\d\d|server_error/i.test(String(errMsg))) {
+                  _eobForced = { mode: 'error', status: (json.status >= 500) ? json.status : 500 };
+                  try { _refreshEndpointBanner(true); } catch {}
+                }
                 break;
               }
               if (json.delta || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'agent_step' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress') {
@@ -3604,6 +3735,11 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
    * Initialize event listeners
    */
   export function initListeners() {
+    // Endpoint-reachability banner: poll while the chat is visible, and
+    // re-check immediately on model switch / tab refocus.
+    _startEndpointBannerPolling();
+    document.addEventListener('odysseus:model-picked', () => { _eobForced = null; try { _refreshEndpointBanner(true); } catch {} });
+    window.addEventListener('focus', () => { try { _refreshEndpointBanner(); } catch {} });
     // Global event delegation for copy-code buttons
     document.addEventListener('click', (e) => {
       const btn = e.target.closest('.copy-code');
