@@ -3140,14 +3140,14 @@ def setup_cookbook_routes() -> APIRouter:
             _has_exit_marker = bool(re.search(r"=== [Pp]rocess exited with code", full_snapshot))
             if phase_info.get("status") == "ready":
                 status = "ready"
-            elif _has_exit_marker and phase_info.get("status") == "running" and status in {"error", "stopped"}:
+            elif is_alive and _has_exit_marker and phase_info.get("status") == "running" and status in {"error", "stopped"}:
                 # Only a relaunch in a reused pane (exit marker followed by fresh
                 # build/load activity) should override; a 'running' phase with no exit
                 # marker on an error/stopped status is a real in-progress failure.
                 status = "running"
             serve_phase = phase_info.get("phase", "")
             diagnosis = _diagnose_serve_output(full_snapshot) if task_type == "serve" and full_snapshot else None
-            _running_relaunch = _has_exit_marker and phase_info.get("status") == "running"
+            _running_relaunch = is_alive and _has_exit_marker and phase_info.get("status") == "running"
             if diagnosis and status in {"running", "unknown", "stopped"} and phase_info.get("status") != "ready" and not _running_relaunch:
                 status = "error"
             if download_zero_files:

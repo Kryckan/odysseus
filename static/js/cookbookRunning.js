@@ -335,10 +335,6 @@ function _servePostExitActivity(flat) {
   return '';
 }
 
-function _serveExitedNotReady(flat) {
-  return _servePostExitActivity(flat) === '';
-}
-
 // ── Phase detection (mirrors Python _parse_serve_phase in cookbook_helpers.py) ──
 // Single source of truth for serve task status. KEEP IN SYNC with the Python version.
 export function _parseServePhase(snapshot) {
@@ -2763,9 +2759,18 @@ async function _reconnectTask(el, task) {
           // crashed/stopped — don't let its earlier "server is listening"/startup
           // line in the scrollback make it "look successful" and get marked done
           // instead of crashed. Mirrors the _parseServePhase exit guard.
-          const serveLooksReady = task.type === 'serve'
-            && !_serveExitedNotReady(lastOutput.replace(/\s+/g, ' '))
-            && _serveOutputLooksReady({ ...task, output: lastOutput });
+          let serveLooksReady = false;
+          if (task.type === 'serve') {
+            const _postExit = _servePostExitActivity(lastOutput.replace(/\s+/g, ' '));
+            if (_postExit === null) {
+              // No exit marker — existing full-output readiness (incl. sticky _serveReady).
+              serveLooksReady = _serveOutputLooksReady({ ...task, output: lastOutput });
+            } else if (_postExit) {
+              // Relaunch in a reused pane — judge readiness ONLY on the post-exit output,
+              // ignoring stale pre-exit listening/sticky-ready from the old run.
+              serveLooksReady = _parseServePhase(_postExit).status === 'ready';
+            }
+          }
           // Dependency installs are tracked as download tasks but finish with a
           // pip exit-0 sentinel, not HF download markers — check that too.
           // Standalone pip-* serves finish with pip's own success line, not
