@@ -376,14 +376,22 @@ export function _parseServePhase(snapshot) {
 
 // ── Port auto-increment ──
 
+// Robust port extraction from a serve command — handles `--port 8000`,
+// `--port=8000`, and `-p 8000`/`-p=8000`. Narrow `--port \d+`-only parsing
+// missed the other forms, causing port reuse and wrong probe/base URLs.
+function _portFromCmd(cmd) {
+  const m = (cmd || '').match(/--port[=\s]+(\d+)/) || (cmd || '').match(/(?:^|\s)-p[=\s]+(\d+)/);
+  return m ? m[1] : null;
+}
+
 function _nextAvailablePort() {
   const tasks = _loadTasks();
   const presets = _loadPresets();
   const usedPorts = new Set();
   tasks.forEach(t => {
     if (t.type === 'serve' && _isTaskLive(t)) {  // incl. 'ready' serves — else their port gets reused -> collision
-      const m = t.payload?._cmd?.match(/--port\s+(\d+)/);
-      if (m) usedPorts.add(parseInt(m[1]));
+      const p = _portFromCmd(t.payload?._cmd);
+      if (p) usedPorts.add(parseInt(p));
     }
   });
   presets.forEach(p => {
@@ -3297,7 +3305,7 @@ let _bgMonitorInterval = null;
 async function _checkServeReachability() {
   let serveTasks;
   try {
-    serveTasks = _loadTasks().filter(t => t.type === 'serve' && t.status === 'running');
+    serveTasks = _loadTasks().filter(t => t.type === 'serve' && _isTaskLive(t));  // incl. 'ready' -> keep probing
   } catch { return; }
   if (!serveTasks.length) return;
   let eps = [], probe = {};
@@ -3309,8 +3317,7 @@ async function _checkServeReachability() {
   } catch { return; }
   for (const task of serveTasks) {
     const host = _connectHostFromRemote(task.remoteHost);
-    const portMatch = task.payload?._cmd?.match(/--port\s+(\d+)/);
-    const port = portMatch ? portMatch[1] : '8000';
+    const port = _portFromCmd(task.payload?._cmd) || '8000';
     const baseUrl = `http://${host}:${port}/v1`;
     const ep = (eps || []).find(e => e.base_url === baseUrl);
     if (!ep) continue;                       // not registered yet — can't judge
