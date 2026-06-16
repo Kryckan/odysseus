@@ -255,17 +255,21 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     if (_eobInFlight && !force) return;
     _eobInFlight = true;
     try {
+      const _curUrl = () => (sessionModule.getCurrentEndpointUrl && sessionModule.getCurrentEndpointUrl()) || '';
       const model = sessionModule.getCurrentModel && sessionModule.getCurrentModel();
-      // A failed send wins — show it regardless of the probe (the probe can't
-      // resolve an endpoint that was deleted when its serve was stopped).
-      if (_eobForced) { _setEndpointBanner(_eobForced.mode, model, _eobForced.status); return; }
-      const url = sessionModule.getCurrentEndpointUrl && sessionModule.getCurrentEndpointUrl();
-      if (!url) { _setEndpointBanner('none'); return; }  // no model connected/selected → say so proactively
+      const url = _curUrl();
+      // A forced (send-failure) state only applies to the endpoint it happened
+      // on — switching session/model must NOT carry the error to another model.
+      if (_eobForced) {
+        if (url && _eobForced.url === url) { _setEndpointBanner(_eobForced.mode, model, _eobForced.status); return; }
+        _eobForced = null;  // stale: now on a different endpoint/session
+      }
+      if (!url) { _setEndpointBanner('none'); return; }  // no model connected/selected
       const probe = await _probeCurrentEndpointStatus(url);
-      // The selected model/endpoint can change while we await the probe (model
-      // switch), or a send may have failed and set a forced state — don't apply
-      // this now-stale result over it.
-      if (_eobForced || (sessionModule.getCurrentEndpointUrl && sessionModule.getCurrentEndpointUrl()) !== url) return;
+      // The endpoint can change while we await (model/session switch) — drop a
+      // now-stale result; and a send to THIS endpoint may have just failed.
+      if (_curUrl() !== url) return;
+      if (_eobForced && _eobForced.url === url) { _setEndpointBanner(_eobForced.mode, model, _eobForced.status); return; }
       if (probe && probe.unprobeable) {
         _setEndpointBanner(false);                            // can't determine (non-admin / models fetch failed) -> stay quiet
       } else if (probe && probe.alive === false) {
@@ -1165,10 +1169,11 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         enableResearchBtn();
         // Surface endpoint failures in the banner: a 5xx = server error; a 4xx
         // that says the endpoint is gone/removed = the serve was stopped.
+        const _eobUrl = (sessionModule.getCurrentEndpointUrl && sessionModule.getCurrentEndpointUrl()) || '';
         if (res.status >= 500) {
-          _eobForced = { mode: 'error', status: res.status };
+          _eobForced = { mode: 'error', status: res.status, url: _eobUrl };
         } else if (/endpoint was removed|no longer available|Pick another model|no model server|endpoint.*not found/i.test(errText)) {
-          _eobForced = { mode: 'gone' };
+          _eobForced = { mode: 'gone', url: _eobUrl };
         }
         if (_eobForced) { try { _refreshEndpointBanner(true); } catch {} }
         return;
@@ -1533,7 +1538,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                 // /api/chat_stream itself returns 200, so the HTTP-status hook
                 // never sees it. Surface it in the endpoint banner from here too.
                 if ((json.status || 0) >= 500 || /\boutage\b|HTTP 5\d\d|server_error/i.test(String(errMsg))) {
-                  _eobForced = { mode: 'error', status: (json.status >= 500) ? json.status : 500 };
+                  _eobForced = { mode: 'error', status: (json.status >= 500) ? json.status : 500, url: (sessionModule.getCurrentEndpointUrl && sessionModule.getCurrentEndpointUrl()) || '' };
                   try { _refreshEndpointBanner(true); } catch {}
                 }
                 break;
