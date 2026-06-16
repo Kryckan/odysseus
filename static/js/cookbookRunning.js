@@ -314,25 +314,21 @@ const BG_MONITOR_INTERVAL_MS = 5000;      // background task status poll
 const STALE_PROGRESS_MS = 5 * 60 * 1000;  // download with no progress this long = stale
 const STARTUP_STALE_PROGRESS_MS = 45 * 1000; // 0%-forever startup stall: retry much sooner
 
-// Return null if there is no exit marker, '' if the last exit marker is
-// terminal, or the post-exit output when a relaunch has ready/running activity.
-// A crashed/finished llama-server keeps BOTH its earlier "server is listening
-// on http://…" line AND the runner's "=== Process exited with code N ==="
-// marker in the tmux buffer, so parsing must ignore stale pre-exit markers.
-// KEEP IN SYNC with the Python mirror.
-function _servePostExitActivity(flat) {
+// True when the serve process has exited and no ready marker appears after the
+// last exit marker — i.e. it is down, even though the scrollback still holds an
+// earlier "server is listening"/startup line. A crashed llama-server keeps BOTH
+// that line AND the runner's "=== Process exited with code N ===" marker (the
+// runner ends with `exec bash -i`, so the pane lingers). Odysseus never
+// relaunches inside an existing pane — restart kills the session and starts a
+// fresh one — so an exit marker that is the last activity is conclusive.
+// KEEP IN SYNC with the Python mirror (_parse_serve_phase in cookbook_helpers.py).
+function _serveExitedNotReady(flat) {
   const exitRe = /=== Process exited with code -?\d+ ===/gi;
-  let lastExitEnd = -1, m;
-  while ((m = exitRe.exec(flat))) lastExitEnd = m.index + m[0].length;
-  if (lastExitEnd < 0) return null;
-  const after = flat.slice(lastExitEnd);
-  if (
-    /server is listening on https?:\/\/|Application startup complete|Ollama API ready on port\s+\d+|generation throughput:\s*[\d.]+\s*tokens\/s|(?:GET|POST)\s+\/[^\s]*\s+HTTP\/[\d.]+"\s*2\d\d|Loading safetensors.*?\d+%|Loading weights took|Downloading.*?\d+%|Fetching.*?\d+%|\[\s*\d{1,3}%\]\s*(?:Building|Linking)|Cloning into ['"]?llama\.cpp|building from source|Native llama-server not found|CMAKE_BUILD_TYPE|Detecting CXX|Found Threads|Including CPU backend|CUDA nvcc found|building llama-server/i.test(after)
-    || /GPU KV cache(?! usage)/i.test(after)
-  ) {
-    return after;
-  }
-  return '';
+  let lastExit = -1, m;
+  while ((m = exitRe.exec(flat))) lastExit = m.index;
+  if (lastExit < 0) return false;
+  const after = flat.slice(lastExit);
+  return !/server is listening on https?:\/\/|Application startup complete|Ollama API ready on port\s+\d+|generation throughput:\s*[\d.]+\s*tokens\/s|(?:GET|POST)\s+\/[^\s]*\s+HTTP\/[\d.]+"\s*2\d\d/i.test(after);
 }
 
 // ── Phase detection (mirrors Python _parse_serve_phase in cookbook_helpers.py) ──
@@ -340,13 +336,11 @@ function _servePostExitActivity(flat) {
 export function _parseServePhase(snapshot) {
   if (!snapshot) return {};
   // Strip newlines so tmux line-wrapping doesn't break regex matching
-  let flat = snapshot.replace(/\s+/g, ' ');
+  const flat = snapshot.replace(/\s+/g, ' ');
   // A serve whose process has exited is never "ready", even though its
   // scrollback still holds the earlier listening/startup line — don't let a
   // dead serve register an endpoint or overwrite its stopped/error status.
-  const postExitActivity = _servePostExitActivity(flat);
-  if (postExitActivity === '') return {};
-  if (postExitActivity) flat = postExitActivity;
+  if (_serveExitedNotReady(flat)) return {};
   const loadMatches = [...flat.matchAll(/Loading safetensors.*?(\d+)%/g)];
   // "Downloading (incomplete total...)" tracks real aggregate bytes; prefer it
   // over "Fetching N files" which only counts fully-closed files and lags badly
@@ -2759,18 +2753,9 @@ async function _reconnectTask(el, task) {
           // crashed/stopped — don't let its earlier "server is listening"/startup
           // line in the scrollback make it "look successful" and get marked done
           // instead of crashed. Mirrors the _parseServePhase exit guard.
-          let serveLooksReady = false;
-          if (task.type === 'serve') {
-            const _postExit = _servePostExitActivity(lastOutput.replace(/\s+/g, ' '));
-            if (_postExit === null) {
-              // No exit marker — existing full-output readiness (incl. sticky _serveReady).
-              serveLooksReady = _serveOutputLooksReady({ ...task, output: lastOutput });
-            } else if (_postExit) {
-              // Relaunch in a reused pane — judge readiness ONLY on the post-exit output,
-              // ignoring stale pre-exit listening/sticky-ready from the old run.
-              serveLooksReady = _parseServePhase(_postExit).status === 'ready';
-            }
-          }
+          const serveLooksReady = task.type === 'serve'
+            && !_serveExitedNotReady(lastOutput.replace(/\s+/g, ' '))
+            && _serveOutputLooksReady({ ...task, output: lastOutput });
           // Dependency installs are tracked as download tasks but finish with a
           // pip exit-0 sentinel, not HF download markers — check that too.
           // Standalone pip-* serves finish with pip's own success line, not
