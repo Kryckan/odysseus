@@ -3372,6 +3372,7 @@ async function _reconnectTask(el, task) {
 // ── Background monitor ──
 
 let _bgMonitorInterval = null;
+const _bgRegisterInFlight = new Set();  // session_ids with an in-flight bg endpoint POST (in-memory; not persisted)
 
 // Reachability check for running serve tasks. The tmux pane can stay alive
 // while the model server inside it has crashed (so no "Process exited" line
@@ -3759,7 +3760,8 @@ async function _pollBackgroundStatus() {
     for (const t of readyServes) {
       const localTasks = _loadTasks();
       const localTask = localTasks.find(lt => lt.sessionId === t.session_id);
-      if (localTask && (localTask._endpointAdded || localTask._endpointAddInFlight)) continue;
+      if (localTask && localTask._endpointAdded) continue;
+      if (_bgRegisterInFlight.has(t.session_id)) continue;
 
       let host = _connectHostFromRemote(localTask?.remoteHost || t.remote);
       const snapshot = t.output || localTask?.output || '';
@@ -3768,7 +3770,8 @@ async function _pollBackgroundStatus() {
       ({ host, port, baseUrl } = _serveEndpointForRegistration(_cmd, snapshot, host, t.port));
       const _isDiffusion = _cmd.includes('diffusion_server');
 
-      _updateTask(t.session_id, { _serveReady: true, _endpointAddInFlight: true });
+      _bgRegisterInFlight.add(t.session_id);
+      _updateTask(t.session_id, { _serveReady: true });
 
       // Auto-detect function-calling support from the serve cmd.
       // vLLM emits OpenAI-style tool_calls only when launched with
@@ -3815,7 +3818,7 @@ async function _pollBackgroundStatus() {
           }
         })
         .catch(() => {})
-        .finally(() => { _updateTask(t.session_id, { _endpointAddInFlight: false }); });
+        .finally(() => { _bgRegisterInFlight.delete(t.session_id); });
     }
 
     if (errorTasks.length > 0) {

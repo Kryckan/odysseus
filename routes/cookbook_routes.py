@@ -3137,16 +3137,18 @@ def setup_cookbook_routes() -> APIRouter:
 
             # Parse structured phase info — single source of truth for the UI
             phase_info = _parse_serve_phase(full_snapshot, task_type) if (task_type == "serve" and full_snapshot) else {}
+            _has_exit_marker = bool(re.search(r"=== [Pp]rocess exited with code", full_snapshot))
             if phase_info.get("status") == "ready":
                 status = "ready"
-            elif phase_info.get("status") == "running" and status in {"error", "stopped"}:
-                # A serve relaunched in a reused pane (exit marker followed by fresh
-                # build/load activity) parses as 'running'; honor it so the warm-up
-                # isn't shown as error/stopped until it reaches ready.
+            elif _has_exit_marker and phase_info.get("status") == "running" and status in {"error", "stopped"}:
+                # Only a relaunch in a reused pane (exit marker followed by fresh
+                # build/load activity) should override; a 'running' phase with no exit
+                # marker on an error/stopped status is a real in-progress failure.
                 status = "running"
             serve_phase = phase_info.get("phase", "")
             diagnosis = _diagnose_serve_output(full_snapshot) if task_type == "serve" and full_snapshot else None
-            if diagnosis and status in {"running", "unknown", "stopped"} and phase_info.get("status") not in {"ready", "running"}:
+            _running_relaunch = _has_exit_marker and phase_info.get("status") == "running"
+            if diagnosis and status in {"running", "unknown", "stopped"} and phase_info.get("status") != "ready" and not _running_relaunch:
                 status = "error"
             if download_zero_files:
                 diagnosis = {"message": "No matching files were downloaded. The model repo or filename/quant pattern may be wrong (for example a ':Q4_K_M' tag that does not exist in the repo). Check the repo and the include/quant pattern."}
