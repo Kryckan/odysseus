@@ -138,8 +138,41 @@ async function _openDownloadForGgufTask(task) {
   }, 80);
 }
 
+// Diagnose terminal pip / dependency-install failures. Install tasks ride on
+// both 'download' (Dependencies tab) and 'serve' (Reinstall vLLM, etc.) task
+// types, so the serve-only diagnosis below never reaches them — and the raw
+// pip log buries the actionable cause. Returns null for non-install tasks or
+// unrecognized failures so the panel just shows the output unchanged.
+function _terminalInstallDiagnosis(task, outputText) {
+  const out = String(outputText || task?.output || '');
+  if (!task || !['stopped', 'error', 'crashed', 'failed'].includes(task.status) || !out.trim()) return null;
+  const isInstall = (task.payload?.repo_id || '').startsWith('pip-')
+    || /python3? -m pip\b|pip install\b/.test(task.payload?._cmd || '')
+    || /uninstall-no-record-file|no RECORD file was found/i.test(out);
+  if (!isInstall) return null;
+  // Corrupted dist-info: a prior interrupted or concurrent install wiped a
+  // package's RECORD file, so pip can no longer uninstall/replace it. This
+  // then blocks EVERY future install that touches the package — including
+  // one-at-a-time installs — which is otherwise baffling to diagnose.
+  if (/uninstall-no-record-file|no RECORD file was found/i.test(out)) {
+    const m = out.match(/no RECORD file was found for ([A-Za-z0-9][A-Za-z0-9._-]*)/i);
+    const pkg = m ? m[1].replace(/[.\s]+$/, '') : '';
+    const name = pkg || 'a package';
+    return {
+      message: `${pkg ? '"' + pkg + '"' : 'A package'}'s install metadata is corrupted (no RECORD file), so pip cannot replace it. Until it is repaired, every install that touches ${name} fails with "uninstall-no-record-file" — even one at a time. This is usually left behind by an interrupted or concurrent install.`,
+      suggestion: `Suggested action: in this environment's site-packages, delete the orphaned ${name}-*.dist-info folder, then reinstall ${name}. Avoid starting more than one install at the same time.`,
+      fixes: [],
+    };
+  }
+  return null;
+}
+
 function _terminalServeDiagnosis(task, outputText) {
   const out = String(outputText || task?.output || '');
+  // Pip / dependency-install tasks fail with pip's errors, not serve's —
+  // surface those before the serve-only guard below bails on them.
+  const installDiag = _terminalInstallDiagnosis(task, out);
+  if (installDiag) return installDiag;
   if (!task || task.type !== 'serve' || !['stopped', 'error', 'crashed', 'failed'].includes(task.status) || !out.trim()) return null;
   // Pip tasks (Reinstall vLLM, Upgrade torch, etc.) ride on the serve task
   // type so they get a tmux session + show up in Running tab — but they are
