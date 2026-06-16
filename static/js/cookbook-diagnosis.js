@@ -585,6 +585,9 @@ export const ERROR_PATTERNS = [
     match: (text) => {
       if (!/(?:python3?\s+-m\s+)?pip install\b/i.test(text)) return false;
       const TAIL = text.slice(-6000);
+      // A serve script can contain a fallback `pip install` and then start
+      // serving fine — don't flag a stale build error once the server is up.
+      if (/Application startup complete|"(?:GET|POST)\s+\/v1\/[^"]+ HTTP\/[\d.]+"\s*2\d\d|Uvicorn running on|server is listening on https?:\/\//i.test(TAIL)) return false;
       return /Failed to build\b|subprocess-exited-with-error|Could not build wheels|metadata-generation-failed/i.test(TAIL);
     },
     message: 'A dependency failed to build during install — usually an older package whose build breaks on this Python version, not a server problem. The install did not finish.',
