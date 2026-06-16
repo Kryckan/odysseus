@@ -52,7 +52,12 @@ function _downloadOutputLooksActive(task) {
 
 function _canClearTask(task) {
   if (!task || task.status === 'running') return false;
-  if (task.type === 'serve' && (task.status === 'ready' || task._serveReady)) return false;
+  // A live serve (ready, or sticky `_serveReady` while still running) is not
+  // clearable — but once it has terminated, `_serveReady` stays set, so fall
+  // through to the terminal-status check below instead of blocking the clear
+  // pill forever on a crashed/stopped serve.
+  if (task.type === 'serve' && (task.status === 'ready' || task._serveReady)
+      && !['done', 'stopped', 'error', 'crashed', 'failed'].includes(task.status)) return false;
   // If the tmux output still shows an in-flight download, the task isn't
   // actually finished — hide the clear/check pill so it doesn't show on a
   // task that's still doing work. (The next render will reflect this and
@@ -69,6 +74,12 @@ function _canClearTask(task) {
 // and unstoppable.
 function _isTaskLive(task) {
   if (!task) return false;
+  // A serve that has terminated (exited / crashed / stopped) is NOT live, even
+  // though `_serveReady` stays sticky-true from when it was up. Without this an
+  // exited serve keeps counting in the active badge, keeps Stop-all churning,
+  // and — worst — reserves its port in `_nextAvailablePort`, blocking a
+  // relaunch on the same port after a crash/stop.
+  if (['done', 'stopped', 'error', 'crashed', 'failed'].includes(task.status)) return false;
   if (task.status === 'running' || task.status === 'queued') return true;
   if (task.type === 'serve' && (task.status === 'ready' || task._serveReady || task.status === 'unreachable')) return true;
   return false;
