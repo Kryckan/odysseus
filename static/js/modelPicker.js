@@ -503,6 +503,7 @@ function _initModelPickerDropdown() {
       // Header stays as session name — model switch only updates picker
       updateModelPicker();
       uiModule.showToast(`Using ${m.display}`);
+      if (window.chatModule && window.chatModule.refreshEndpointBanner) window.chatModule.refreshEndpointBanner(true);
       return;
     } else if (!currentSessionId) {
       // No session yet — create one with this model
@@ -531,6 +532,11 @@ function _initModelPickerDropdown() {
     // Update picker visibility — model is now set
     updateModelPicker();
     uiModule.showToast(`Using ${m.display}`);
+    // The session's endpoint is now committed (PATCH done / direct chat created),
+    // so re-evaluate the endpoint banner against the new model here rather than
+    // relying on the model-picked handler's fixed 400ms delay, which can race a
+    // slow PATCH and probe the previous endpoint.
+    if (window.chatModule && window.chatModule.refreshEndpointBanner) window.chatModule.refreshEndpointBanner(true);
   }
 
   document.addEventListener('odysseus:auto-select-model', async (e) => {
