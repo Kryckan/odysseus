@@ -19,7 +19,7 @@ import {
   _launchServeTask, _serveAutoFix, _serveAutoRetry, _serveAutoRetryReplace, _serveAutoRetryRemove,
   _startBackgroundMonitor, _syncFromServer,
   _retryDownload, _nextAvailablePort, _processQueue,
-  _selfHealStaleTasks,
+  _selfHealStaleTasks, _focusTask,
 } from './cookbookRunning.js';
 
 import {
@@ -32,6 +32,11 @@ import {
   initServe,
   _fetchCachedModels, _cachedAllModels, _filterCachedList, _rerenderCachedModels, _deleteCachedModel,
 } from './cookbookServe.js';
+
+import {
+  initDashboard,
+  _renderDashboard,
+} from './cookbookDashboard.js';
 
 const STORAGE_KEY = 'cookbook-presets';
 const LAST_STATE_KEY = 'cookbook-last-state';
@@ -1240,6 +1245,9 @@ function _wireTabEvents(body) {
       body.querySelectorAll('.cookbook-group').forEach(g => {
         g.classList.toggle('hidden', g.dataset.backendGroup !== backend);
       });
+      if (backend === 'Dashboard') {
+        _renderDashboard({ force: true });
+      }
       if (backend === 'Search') {
         _hwfitInit();
         _hwfitFetch();
@@ -2071,14 +2079,20 @@ function _renderRecipes() {
 
   // Tabs
   html += '<div class="cookbook-tabs">';
+  html += '<button class="cookbook-tab active" data-backend="Dashboard"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>Dashboard</button>';
+  html += '<button class="cookbook-tab" data-backend="Search"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="vertical-align:-1px;margin-right:3px;"><polyline points="7 14 12 19 17 14"/><line x1="12" y1="19" x2="12" y2="5"/><line x1="5" y1="21" x2="19" y2="21"/></svg>Models</button>';
   html += '<button class="cookbook-tab" data-backend="Serve"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none" style="vertical-align:-1px;margin-right:3px;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>Launch</button>';
-  html += '<button class="cookbook-tab active" data-backend="Search"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="vertical-align:-1px;margin-right:3px;"><polyline points="7 14 12 19 17 14"/><line x1="12" y1="19" x2="12" y2="5"/><line x1="5" y1="21" x2="19" y2="21"/></svg>Download</button>';
   html += '<button class="cookbook-tab" data-backend="Dependencies"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="vertical-align:-1px;margin-right:3px;"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>Dependencies</button>';
   html += '<button class="cookbook-tab" data-backend="Settings"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="vertical-align:-1px;margin-right:3px;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings</button>';
   html += '</div>';
 
+  // Dashboard group — the default landing view. Filled by _renderDashboard()
+  // (cookbookDashboard.js); left as an empty shell here so a slow status fetch
+  // never blocks the modal from opening.
+  html += '<div class="cookbook-group" data-backend-group="Dashboard"></div>';
+
   // Search group
-  html += '<div class="cookbook-group" data-backend-group="Search" style="flex:0 0 auto;">';
+  html += '<div class="cookbook-group hidden" data-backend-group="Search" style="flex:0 0 auto;">';
   html += '<div class="admin-card" style="display:flex;flex-direction:column;overflow:hidden;">';
   // Foldable Download admin-card: clicking the h2 header collapses the
   // entire card body (description + download input + HF latest section).
@@ -2152,7 +2166,7 @@ function _renderRecipes() {
 
   // Search section
   html += '</div></div></div></div>';
-  html += '<div class="cookbook-group" data-backend-group="Search">';
+  html += '<div class="cookbook-group hidden" data-backend-group="Search">';
   html += '<div class="admin-card" style="flex:1;display:flex;flex-direction:column;overflow:hidden;">';
   html += '<div style="display:flex;align-items:baseline;gap:8px;margin-bottom:2px;">';
   html += '<h2 style="margin:0;padding:0;line-height:1;">Scan / Download</h2>';
@@ -2301,7 +2315,7 @@ function _renderRecipes() {
   html += '<div style="display:flex;align-items:baseline;gap:8px;margin-bottom:2px;">';
   html += '<h2 style="margin:0;padding:0;line-height:1;">HuggingFace Token</h2>';
   html += '</div>';
-  html += '<p class="memory-desc doclib-desc">Personal access token for downloading gated and private models.</p>';
+  html += '<p class="memory-desc doclib-desc">Only needed for gated or private models. Public downloads work without it.</p>';
   html += '<div class="memory-toolbar">';
   html += `<div style="display:flex;gap:4px;align-items:center;">`;
   // Bold green check shown when a token is stored (a placeholder can't style a
@@ -2325,7 +2339,7 @@ function _renderRecipes() {
    // the same `.cal-add-btn-text` rules, so styling stays consistent.
   html += '<button class="cal-add-btn cal-add-btn-text" id="cookbook-server-add" title="Add server" style="margin-left:auto;"><span class="cal-add-plus">+</span><span class="cal-add-label">Add</span></button>';
   html += '</div>';
-  html += '<p class="memory-desc doclib-desc">Configure SSH servers, install Odysseus keys, choose model directories, and set the default server. Local is this machine.</p>';
+  html += '<p class="memory-desc doclib-desc">Where your models run and download — this machine (Local) or SSH remotes. Set key, model directory, and the default server here.</p>';
   html += '<div class="memory-toolbar cookbook-servers-toolbar" style="margin-top:4px;">';
   html += `<div id="cookbook-servers-list">`;
   for (let i = 0; i < _es.servers.length; i++) {
@@ -2408,6 +2422,7 @@ export async function open(opts) {
   if (Modals.isMinimized('cookbook-modal')) {
     Modals.restore('cookbook-modal');
     _renderRunningTab();
+    _renderDashboard({ force: true });
     setTimeout(_applyIntent, 0);
     return;
   }
@@ -2434,7 +2449,7 @@ export async function open(opts) {
     railBtnId: 'rail-cookbook',
     sidebarBtnId: 'tool-cookbook-btn',
     closeFn: () => _doClose(),
-    restoreFn: () => { _renderRunningTab(); },
+    restoreFn: () => { _renderRunningTab(); _renderDashboard({ force: true }); },
   });
   _wireCookbookDrag(modal);
   await _syncFromServer();
@@ -2469,6 +2484,7 @@ export async function open(opts) {
   _rendered = true;
   _clearCookbookNotif();
   try { _renderRunningTab(); } catch (e) { console.error('[cookbook] renderRunningTab failed', e); }
+  try { _renderDashboard({ force: true }); } catch (e) { console.error('[cookbook] renderDashboard failed', e); }
   // Self-heal: revive any download tasks whose tmux session is still alive
   // but were persisted as done/error (covers the "restarted server while a
   // big multi-shard download was in flight" case — the task survived in
@@ -2601,8 +2617,11 @@ const shared = {
 };
 
 // Init running module (adds task management, auto-fix, launch, background monitor)
+// Pass _renderDashboard so the existing background monitor can refresh the
+// Dashboard's live rows on the same poll cycle as the Active tab (no new poller).
 initRunning({
   ...shared,
+  _renderDashboard,
 });
 
 // Init download module (adds SSE, panel rendering, download commands)
@@ -2620,6 +2639,14 @@ initServe({
   _launchServeTask,
   _retryDownload,
   _nextAvailablePort,
+});
+
+// Init dashboard module (the landing view). _focusTask drills into the Active
+// tab with a chosen task auto-expanded — reusing _soloExpandTaskId rather than
+// re-hosting task logs.
+initDashboard({
+  ...shared,
+  _focusTask,
 });
 
 // ── Re-exports for cookbook-diagnosis.js and cookbook-hwfit.js ──

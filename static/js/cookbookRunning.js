@@ -263,6 +263,11 @@ let _detectBackend;
 let _detectToolParser;
 let _detectModelOptimizations;
 let _buildServeCmd;
+// Optional Dashboard refresh hook (cookbookDashboard.js, wired via initRunning).
+// The background monitor calls it so the Dashboard's live rows refresh on the
+// same cycle as the Active tab — no separate poller. Guarded everywhere it's
+// used so the module works even if the hook is never supplied.
+let _dashboardRender = null;
 
 // When a new action is started (download / dependency / serve), this holds the
 // new task's id so the next render collapses every other card and leaves only
@@ -1618,6 +1623,27 @@ export async function _launchServeTask(shortName, repo, cmd, fields, hostOverrid
 
 // ── Render Running tab ──
 
+// Drill into the Active tab with one task auto-expanded. The Dashboard calls
+// this to send the user straight to a task's logs/controls instead of
+// re-hosting them. Reuses _soloExpandTaskId — the same "open only this card"
+// mechanism the launch flow already uses — so there's no duplicate render path.
+export function _focusTask(sessionId) {
+  if (!sessionId) return;
+  const body = document.querySelector('#cookbook-modal .cookbook-body');
+  if (!body) return;
+  // The Active tab + its group are created lazily (only when tasks exist), so
+  // render once to make sure they're present before switching to them.
+  _renderRunningTab();
+  const runTab = body.querySelector('.cookbook-tab[data-backend="Running"]');
+  if (runTab) runTab.click();  // activates the Running group via its own handler
+  _soloExpandTaskId = sessionId;
+  _renderRunningTab();
+  setTimeout(() => {
+    const card = body.querySelector(`.cookbook-task[data-task-id="${sessionId}"]`);
+    if (card && card.scrollIntoView) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, 50);
+}
+
 export function _renderRunningTab() {
   // Auto-clear the sidebar notif (the bright-icon highlight) when no tasks
   // are actively running or errored. _showCookbookNotif fires on each task
@@ -1686,7 +1712,12 @@ export function _renderRunningTab() {
     runTab.dataset.backend = 'Running';
     const _errCount = tasks.filter(t => t.status === 'error' || t.status === 'crashed').length;
     runTab.innerHTML = `Active${activeCountHtml}${_errCount ? `<span class="cookbook-tab-error-dot"></span>` : ''}`;
-    tabBar.insertBefore(runTab, tabBar.firstChild);
+    // Sit the dynamic Active tab just before Dependencies (Dashboard · Models ·
+    // Launch · [Active] · Dependencies · Settings) rather than at the very
+    // front — the Dashboard is the landing tab and should stay first.
+    const _depsTab = tabBar.querySelector('.cookbook-tab[data-backend="Dependencies"]');
+    if (_depsTab) tabBar.insertBefore(runTab, _depsTab);
+    else tabBar.appendChild(runTab);
     runTab.addEventListener('click', () => {
       tabBar.querySelectorAll('.cookbook-tab').forEach(t => t.classList.remove('active'));
       runTab.classList.add('active');
@@ -1699,8 +1730,11 @@ export function _renderRunningTab() {
     runTab.innerHTML = tasks.length ? `Active${activeCountHtml}${_errCount2 ? '<span class="cookbook-tab-error-dot"></span>' : ''}` : 'Active';
     if (!hasContent) {
       if (runTab.classList.contains('active')) {
-        const wfTab = tabBar.querySelector('.cookbook-tab[data-backend="Search"]');
-        if (wfTab) wfTab.click();
+        // Fall back to the Dashboard (the landing tab); Search/Models only if
+        // the Dashboard tab somehow isn't present.
+        const fallback = tabBar.querySelector('.cookbook-tab[data-backend="Dashboard"]')
+          || tabBar.querySelector('.cookbook-tab[data-backend="Search"]');
+        if (fallback) fallback.click();
       }
       runTab.remove();
     }
@@ -3770,6 +3804,9 @@ async function _pollBackgroundStatus() {
     if (!activeTasks.length && !errorTasks.length) {
       _clearCookbookNotif();
     }
+    // Refresh the Dashboard's live rows on the same cycle (no-op if the
+    // Dashboard tab isn't the visible one — the renderer guards on that).
+    if (_dashboardRender) { try { _dashboardRender(); } catch (_) {} }
   } catch (e) {
     // Silent fail
   }
@@ -3798,6 +3835,7 @@ export function initRunning(shared) {
   _detectToolParser = shared._detectToolParser;
   _detectModelOptimizations = shared._detectModelOptimizations;
   _buildServeCmd = shared._buildServeCmd;
+  _dashboardRender = shared._renderDashboard || null;
 
   // App boot: pull authoritative state from server, then auto-start
   // the background monitor unconditionally. Used to gate on "already

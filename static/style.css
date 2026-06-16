@@ -21249,6 +21249,121 @@ body.gallery-selecting .gallery-dl-btn,
       0 0 14px 3px color-mix(in srgb, var(--color-success, #50fa7b) 75%, transparent);
   }
 }
+
+/* ── Cookbook Dashboard (landing tab) ───────────────────────────────────
+   Reuses existing tokens (--fg/--bg/--card/--border/--accent/--red) and the
+   .cookbook-srv-status dot for status lights. No new colour tokens. */
+.cookbook-dash-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+}
+.cookbook-dash-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cookbook-dash-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+.cookbook-dash-h3 {
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.6;
+  font-weight: 600;
+}
+.cookbook-dash-jump { margin-left: auto; height: 24px; }
+.cookbook-dash-sub {
+  font-size: 10px;
+  opacity: 0.45;
+  margin-top: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.cookbook-dash-row,
+.cookbook-dash-readyrow,
+.cookbook-dash-attn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card, var(--bg));
+  color: var(--fg);
+  font-size: 12px;
+  text-align: left;
+  width: 100%;
+}
+.cookbook-dash-row { cursor: pointer; }
+.cookbook-dash-readyrow,
+.cookbook-dash-attn {
+  cursor: pointer;
+  font-family: inherit;
+}
+.cookbook-dash-row:hover,
+.cookbook-dash-readyrow:hover,
+.cookbook-dash-attn:hover {
+  border-color: var(--accent, var(--red));
+  background: color-mix(in srgb, var(--accent, var(--red)) 8%, var(--card, var(--bg)));
+}
+.cookbook-dash-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cookbook-dash-status {
+  font-size: 10px;
+  opacity: 0.6;
+  flex-shrink: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.cookbook-dash-metric {
+  font-size: 10px;
+  opacity: 0.7;
+  flex-shrink: 0;
+  font-family: var(--mono, monospace);
+}
+.cookbook-dash-host {
+  font-size: 10px;
+  opacity: 0.5;
+  flex-shrink: 0;
+}
+.cookbook-dash-manage { height: 22px; flex-shrink: 0; }
+.cookbook-dash-arrow {
+  flex-shrink: 0;
+  opacity: 0.5;
+  font-size: 16px;
+  line-height: 1;
+}
+.cookbook-dash-empty {
+  font-size: 11px;
+  opacity: 0.6;
+  padding: 8px 9px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cookbook-dash-ok { opacity: 0.8; }
+.cookbook-dash-loading {
+  padding: 24px;
+  text-align: center;
+  opacity: 0.5;
+  font-size: 12px;
+}
 .cookbook-server-row input.hwfit-sf,
 .cookbook-server-row select.hwfit-sf {
   font-size: 11px;
