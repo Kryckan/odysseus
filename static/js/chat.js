@@ -1045,7 +1045,9 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
               spinner.updateMessage('Checking model endpoint');
               const status = await _probeCurrentEndpointStatus(endpointUrlForProbe, processingProbeAbort.signal);
               if (accumulated || !spinner || !spinner.element || (currentAbort && currentAbort.signal.aborted)) return;
-              if (!status) {
+              if (!status || status.unprobeable) {
+                // null = endpoint not resolvable; unprobeable = can't probe
+                // (e.g. non-admin 403). Either way don't abort — just keep waiting.
                 spinner.updateMessage('Still waiting for model');
               } else if (status.alive) {
                 const latency = status.latency_ms ? ` (${status.latency_ms}ms)` : '';
@@ -3741,10 +3743,12 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     // re-check immediately on model switch / tab refocus.
     _startEndpointBannerPolling();
     document.addEventListener('odysseus:model-picked', () => {
+      // Clear forced (send-failure) state and hide immediately; the session's
+      // model/endpoint update async right AFTER this event, so only re-probe on a
+      // short delay. An immediate probe would hit the PREVIOUS model and could
+      // resolve after — and clobber — the delayed new-model probe.
       _eobForced = null;
-      try { _refreshEndpointBanner(true); } catch {}
-      // The session's model/endpoint update async right after this event fires,
-      // so re-check shortly after to reflect the NEW model, not the previous one.
+      _setEndpointBanner(false);
       setTimeout(() => { try { _refreshEndpointBanner(true); } catch {} }, 400);
     });
     window.addEventListener('focus', () => { try { _refreshEndpointBanner(); } catch {} });
