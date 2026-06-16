@@ -416,9 +416,18 @@ export function _parseServePhase(snapshot) {
 // Robust port extraction from a serve command — handles `--port 8000`,
 // `--port=8000`, and `-p 8000`/`-p=8000`. Narrow `--port \d+`-only parsing
 // missed the other forms, causing port reuse and wrong probe/base URLs.
+// When the command carries no explicit port, fall back to the backend's
+// documented default (llama.cpp's llama-server binds 8080, Ollama 11434) so a
+// default-port serve isn't mistaken for 8000 — which would let `_nextAvailablePort`
+// hand 8080 to a second serve (collision) and make reachability probe the wrong
+// port. Mirrors the backend register path's port fallback.
 function _portFromCmd(cmd) {
-  const m = (cmd || '').match(/--port[=\s]+(\d+)/) || (cmd || '').match(/(?:^|\s)-p[=\s]+(\d+)/);
-  return m ? m[1] : null;
+  const c = cmd || '';
+  const m = c.match(/--port[=\s]+(\d+)/) || c.match(/(?:^|\s)-p[=\s]+(\d+)/);
+  if (m) return m[1];
+  if (/ollama/i.test(c)) return '11434';
+  if (/llama[-_]?server|llama[._]?cpp/i.test(c)) return '8080';
+  return null;
 }
 
 function _nextAvailablePort() {
@@ -2718,7 +2727,13 @@ async function _reconnectTask(el, task) {
           const pipLooksSuccessful = _isPipTask
             && /Successfully installed|Requirement already (?:satisfied|up-to-date)/i.test(lastOutput)
             && !/error:|ERROR:/.test(lastOutput.slice(-1024));
-          const serveLooksReady = task.type === 'serve' && _serveOutputLooksReady({ ...task, output: lastOutput });
+          // A captured exit marker with no ready line after it means the serve
+          // crashed/stopped — don't let its earlier "server is listening"/startup
+          // line in the scrollback make it "look successful" and get marked done
+          // instead of crashed. Mirrors the _parseServePhase exit guard.
+          const serveLooksReady = task.type === 'serve'
+            && !_serveExitedNotReady(lastOutput.replace(/\s+/g, ' '))
+            && _serveOutputLooksReady({ ...task, output: lastOutput });
           // Dependency installs are tracked as download tasks but finish with a
           // pip exit-0 sentinel, not HF download markers — check that too.
           // Standalone pip-* serves finish with pip's own success line, not
@@ -3210,13 +3225,22 @@ async function _reconnectTask(el, task) {
         if (task.type === 'serve' && !task._endpointAdded && !task._endpointAddInFlight && task._serveReady) {
           task._endpointAddInFlight = true;
           let host = _connectHostFromRemote(task.remoteHost);
-          const portMatch = task.payload?._cmd?.match(/--port[=\s]+(\d+)/)
-            || task.payload?._cmd?.match(/(?:^|\s)-p[=\s]+(\d+)/)
+          const _regCmd = task.payload?._cmd || '';
+          const portMatch = _regCmd.match(/--port[=\s]+(\d+)/)
+            || _regCmd.match(/(?:^|\s)-p[=\s]+(\d+)/)
+            // Native llama-server (and uvicorn) log the bind as a full URL, e.g.
+            // "server is listening on http://127.0.0.1:8080". Parse the port from
+            // the URL — the `\D*?` forms below choke on the digits in the host.
+            || snapshot.match(/(?:listening|running) on\s+https?:\/\/[^\s]*?:(\d+)/i)
             || snapshot.match(/Uvicorn running on\D*?:(\d+)/i)
             || snapshot.match(/running on\D*?:(\d+)/i)
             || snapshot.match(/listening on\D*?:(\d+)/i)
             || snapshot.match(/port[:=\s]+(\d+)/i);
-          let port = portMatch ? portMatch[1] : '8000';
+          // Nothing parsed: default by backend, matching the backend register
+          // path — llama.cpp's llama-server binds 8080, Ollama 11434, else 8000.
+          let port = portMatch ? portMatch[1]
+            : (/ollama/i.test(_regCmd) ? '11434'
+              : (/llama[-_]?server|llama[._]?cpp/i.test(_regCmd) ? '8080' : '8000'));
           let baseUrl = `http://${host}:${port}/v1`;
           const ollamaUrlMatch = snapshot.match(/Ollama API ready on port\s+\d+:\s*(http:\/\/[^\s]+)/i);
           if (ollamaUrlMatch) {
