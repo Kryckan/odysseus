@@ -50,6 +50,12 @@ function _downloadOutputLooksActive(task) {
       || /Downloading\s+'[^']+'\s+to\s+'[^']*\.incomplete'/i.test(out);
 }
 
+// Terminal (no-longer-running) task statuses. A serve keeps `_serveReady`
+// sticky after it stops, so liveness / uptime / clearable checks must treat
+// these as authoritative rather than trusting `_serveReady` alone.
+const _TERMINAL_STATUSES = ['done', 'stopped', 'error', 'crashed', 'failed'];
+function _isTerminalStatus(task) { return !!task && _TERMINAL_STATUSES.includes(task.status); }
+
 function _canClearTask(task) {
   if (!task || task.status === 'running') return false;
   // A live serve (ready, or sticky `_serveReady` while still running) is not
@@ -57,13 +63,13 @@ function _canClearTask(task) {
   // through to the terminal-status check below instead of blocking the clear
   // pill forever on a crashed/stopped serve.
   if (task.type === 'serve' && (task.status === 'ready' || task._serveReady)
-      && !['done', 'stopped', 'error', 'crashed', 'failed'].includes(task.status)) return false;
+      && !_isTerminalStatus(task)) return false;
   // If the tmux output still shows an in-flight download, the task isn't
   // actually finished — hide the clear/check pill so it doesn't show on a
   // task that's still doing work. (The next render will reflect this and
   // ideally the self-heal flips status back to running.)
   if (_downloadOutputLooksActive(task)) return false;
-  return ['done', 'stopped', 'error', 'crashed', 'failed'].includes(task.status);
+  return _isTerminalStatus(task);
 }
 
 // A still-"live" task: running/queued, or a serve that has reached
@@ -79,7 +85,7 @@ function _isTaskLive(task) {
   // exited serve keeps counting in the active badge, keeps Stop-all churning,
   // and — worst — reserves its port in `_nextAvailablePort`, blocking a
   // relaunch on the same port after a crash/stop.
-  if (['done', 'stopped', 'error', 'crashed', 'failed'].includes(task.status)) return false;
+  if (_isTerminalStatus(task)) return false;
   if (task.status === 'running' || task.status === 'queued') return true;
   if (task.type === 'serve' && (task.status === 'ready' || task._serveReady || task.status === 'unreachable')) return true;
   return false;
@@ -2028,7 +2034,7 @@ export function _renderRunningTab() {
         <span class="cookbook-task-status ${_bdg.cls}"${_bdgTitle}>${esc(_bdg.text)}</span>
         <button class="cookbook-task-menu-btn" title="Actions">&#8942;</button>
       </div>
-      <div class="cookbook-task-sub"><span class="cookbook-task-session">${esc(task.sessionId)}</span><span class="cookbook-task-uptime" style="display:${((task.type === 'serve' || task.type === 'download') && (task.status === 'running' || task._serveReady)) ? '' : 'none'}"></span>${(task.type === 'download') ? `<span class="cookbook-task-dldir" title="Download destination" style="font-size:9px;color:var(--fg-muted);font-family:'Fira Code',monospace;opacity:0.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40ch;">Dir: ${esc(task.payload?.local_dir || '~/.cache/huggingface/hub')}</span>` : ''}</div>
+      <div class="cookbook-task-sub"><span class="cookbook-task-session">${esc(task.sessionId)}</span><span class="cookbook-task-uptime" style="display:${((task.type === 'serve' || task.type === 'download') && (task.status === 'running' || (task._serveReady && !_isTerminalStatus(task)))) ? '' : 'none'}"></span>${(task.type === 'download') ? `<span class="cookbook-task-dldir" title="Download destination" style="font-size:9px;color:var(--fg-muted);font-family:'Fira Code',monospace;opacity:0.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40ch;">Dir: ${esc(task.payload?.local_dir || '~/.cache/huggingface/hub')}</span>` : ''}</div>
       <div class="cookbook-output-wrap cookbook-task-collapsible${_mobileCollapseDefault ? ' cookbook-task-collapsed' : ''}"><pre class="cookbook-output-pre">${esc(task.output || '')}</pre><button type="button" class="copy-code cookbook-output-copy"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
     `;
 
@@ -2042,7 +2048,7 @@ export function _renderRunningTab() {
     }
 
     const _uptimeEl = el.querySelector('.cookbook-task-uptime');
-    if (_uptimeEl && (task.type === 'serve' || task.type === 'download') && (task.status === 'running' || task._serveReady)) {
+    if (_uptimeEl && (task.type === 'serve' || task.type === 'download') && (task.status === 'running' || (task._serveReady && !_isTerminalStatus(task)))) {
       const _startedAt = task.ts || Date.now();
       const _prefix = task.type === 'download' ? 'downloading' : 'uptime';
       el._uptimeInterval = setInterval(() => {
