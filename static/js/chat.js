@@ -1178,10 +1178,12 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         const _eobUrl = (sessionModule.getCurrentEndpointUrl && sessionModule.getCurrentEndpointUrl()) || '';
         const _endpointErr = /upstream|bad gateway|gateway timeout|service unavailable|connection refused|cannot connect|failed to connect|econnrefused|unreachable|no model server|model server/i;
         const _isGatewayErr = res.status === 502 || res.status === 503 || res.status === 504;
-        if (/endpoint was removed|no longer available|Pick another model|no model server|endpoint.*not found/i.test(errText)) {
-          _eobForced = { mode: 'gone', url: _eobUrl };
-        } else if (_isGatewayErr || (res.status >= 500 && _endpointErr.test(errText))) {
-          _eobForced = { mode: 'error', status: res.status, url: _eobUrl };
+        if (_isLocalEndpointUrl(_eobUrl)) {
+          if (/endpoint was removed|no longer available|Pick another model|no model server|endpoint.*not found/i.test(errText)) {
+            _eobForced = { mode: 'gone', url: _eobUrl };
+          } else if (_isGatewayErr || (res.status >= 500 && _endpointErr.test(errText))) {
+            _eobForced = { mode: 'error', status: res.status, url: _eobUrl };
+          }
         }
         if (_eobForced) { try { _refreshEndpointBanner(true); } catch {} }
         else if (res.status >= 500) { try { _refreshEndpointBanner(); } catch {} }
@@ -1547,8 +1549,11 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                 // /api/chat_stream itself returns 200, so the HTTP-status hook
                 // never sees it. Surface it in the endpoint banner from here too.
                 if ((json.status || 0) >= 500 || /\boutage\b|HTTP 5\d\d|server_error/i.test(String(errMsg))) {
-                  _eobForced = { mode: 'error', status: (json.status >= 500) ? json.status : 500, url: (sessionModule.getCurrentEndpointUrl && sessionModule.getCurrentEndpointUrl()) || '' };
-                  try { _refreshEndpointBanner(true); } catch {}
+                  const _eobUrl = (sessionModule.getCurrentEndpointUrl && sessionModule.getCurrentEndpointUrl()) || '';
+                  if (_isLocalEndpointUrl(_eobUrl)) {
+                    _eobForced = { mode: 'error', status: (json.status >= 500) ? json.status : 500, url: _eobUrl };
+                    try { _refreshEndpointBanner(true); } catch {}
+                  }
                 }
                 break;
               }
