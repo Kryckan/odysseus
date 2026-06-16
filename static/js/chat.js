@@ -158,7 +158,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     const target = _normalizeEndpointForCompare(endpointUrl);
     if (!target) return null;
     const modelsRes = await fetch(`${API_BASE}/api/models`, { credentials: 'same-origin', signal });
-    if (!modelsRes.ok) return null;
+    if (!modelsRes.ok) return { unprobeable: true };  // can't resolve -> caller stays quiet
     const modelsData = await modelsRes.json().catch(() => ({}));
     const item = (modelsData.items || []).find(ep =>
       _normalizeEndpointForCompare(ep.url || ep.endpoint_url || ep.base_url) === target
@@ -169,7 +169,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       credentials: 'same-origin',
       signal,
     });
-    if (!probesRes.ok) return null;
+    if (!probesRes.ok) return { unprobeable: true };  // e.g. non-admin 403 -> don't guess "offline"
     const probes = await probesRes.json().catch(() => ({}));
     return probes[item.endpoint_id] || null;
   }
@@ -192,7 +192,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
   function _isLocalEndpointUrl(u) {
     try {
       const h = new URL(u).hostname.toLowerCase();
-      return h === 'localhost' || h === '0.0.0.0' || h.endsWith('.local')
+      return h === 'localhost' || h === '0.0.0.0' || h === '::1' || h === '[::1]' || h.endsWith('.local')
         || /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h)
         || /^172\.(1[6-9]|2\d|3[01])\./.test(h)
         || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h);
@@ -262,7 +262,9 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       const url = sessionModule.getCurrentEndpointUrl && sessionModule.getCurrentEndpointUrl();
       if (!url) { _setEndpointBanner('none'); return; }  // no model connected/selected → say so proactively
       const probe = await _probeCurrentEndpointStatus(url);
-      if (probe && probe.alive === false) {
+      if (probe && probe.unprobeable) {
+        _setEndpointBanner(false);                            // can't determine (non-admin / models fetch failed) -> stay quiet
+      } else if (probe && probe.alive === false) {
         _setEndpointBanner('offline', model);                 // registered but unreachable
       } else if (!probe && _isLocalEndpointUrl(url)) {
         // A LOCAL endpoint we can't confirm (stopped / deleted / unreachable)
@@ -3738,7 +3740,13 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     // Endpoint-reachability banner: poll while the chat is visible, and
     // re-check immediately on model switch / tab refocus.
     _startEndpointBannerPolling();
-    document.addEventListener('odysseus:model-picked', () => { _eobForced = null; try { _refreshEndpointBanner(true); } catch {} });
+    document.addEventListener('odysseus:model-picked', () => {
+      _eobForced = null;
+      try { _refreshEndpointBanner(true); } catch {}
+      // The session's model/endpoint update async right after this event fires,
+      // so re-check shortly after to reflect the NEW model, not the previous one.
+      setTimeout(() => { try { _refreshEndpointBanner(true); } catch {} }, 400);
+    });
     window.addEventListener('focus', () => { try { _refreshEndpointBanner(); } catch {} });
     // Global event delegation for copy-code buttons
     document.addEventListener('click', (e) => {
