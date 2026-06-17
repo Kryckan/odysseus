@@ -3839,6 +3839,31 @@ async function _pollBackgroundStatus() {
     if (!activeTasks.length && !errorTasks.length) {
       _clearCookbookNotif();
     }
+    // Pump the download queue from the background poll. _processQueue was only
+    // ever called from a rendered task card's reconnect loop, so a download
+    // queued behind one that finishes while the Active tab isn't rendering its
+    // card (modal closed, a different tab) would stall as 'queued' indefinitely.
+    // Advancing it here too closes that gap. Safe + idempotent: it only launches
+    // 'queued' tasks on a non-busy host, and _startQueuedDownload flips status
+    // synchronously to prevent a double launch.
+    // Only ONE tab should pump at a time. Every open tab runs this monitor, and
+    // _startQueuedDownload's synchronous flip only dedupes within a single tab —
+    // two tabs could both read a 'queued' task and both POST /api/model/download
+    // (the backend doesn't dedupe). navigator.locks grants the pump to one tab;
+    // others get null and skip. The flip-to-'running' + save happen synchronously
+    // inside _processQueue before the lock releases, so the next tab sees it busy.
+    try {
+      if (navigator.locks && navigator.locks.request) {
+        await navigator.locks.request('cookbook-download-queue-pump', { ifAvailable: true }, (lock) => {
+          if (lock) _processQueue();
+        });
+      }
+      // No Web Locks (older browser / non-secure context, e.g. http://<lan-ip>):
+      // deliberately do NOT pump here. Without a cross-tab lock, every tab pumping
+      // could double-POST /api/model/download for the same queued task. Skipping
+      // just reverts to the prior behavior — the rendered task card's reconnect
+      // loop still advances the queue — so this never makes things worse.
+    } catch (_) {}
   } catch (e) {
     // Silent fail
   }
