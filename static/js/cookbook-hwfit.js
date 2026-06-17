@@ -631,6 +631,21 @@ export async function _hwfitFetch(fresh = false) {
             }
           }
         });
+        // Same for the Trending list \u2014 it loads lazily, so the cache fetch can
+        // resolve before OR after those cards render. The renderer marks them
+        // when the cache is already loaded; this marks them when it isn't yet.
+        const hfList = document.getElementById('cookbook-hf-latest-list');
+        if (hfList) {
+          hfList.querySelectorAll('.cookbook-hf-latest-card[data-repo]').forEach(card => {
+            const repo = card.dataset.repo;
+            if (_cachedModelIds.has(repo) || [..._cachedModelIds].some(id => id === repo || id.endsWith('/' + repo?.split('/').pop()))) {
+              const titleEl = card.querySelector('.memory-item-title');
+              if (titleEl && !titleEl.querySelector('.hwfit-dl-dot')) {
+                titleEl.insertAdjacentHTML('beforeend', ' <span class="hwfit-dl-dot" title="Already downloaded">\u25CF</span>');
+              }
+            }
+          });
+        }
       }).catch(() => {});
   }
   try {

@@ -1823,9 +1823,18 @@ function _wireTabEvents(body) {
           if (m.downloads) meta.push(`${m.downloads.toLocaleString()} downloads`);
           const date = m.createdAt ? new Date(m.createdAt).toISOString().slice(0, 10) : '';
           if (date) meta.push(date);
+          // Mark models already on disk so you don't re-download while browsing.
+          // Same source + dot as the Scan/Download list (_cachedModelIds), so the
+          // two lists read consistently. _cachedModelIds is an ES live binding, so
+          // it reflects the latest cache fetch even when that resolves later.
+          const _downloaded = _cachedModelIds && (
+            _cachedModelIds.has(m.repo_id)
+            || [..._cachedModelIds].some(id => id === m.repo_id || id.endsWith('/' + shortName))
+          );
+          const dlDot = _downloaded ? ' <span class="hwfit-dl-dot" title="Already downloaded">\u25cf</span>' : '';
           html += `<div class="doclib-card memory-item cookbook-hf-latest-card" data-repo="${esc(m.repo_id)}" style="cursor:pointer;">`;
           html += `<div style="flex:1;min-width:0;">`;
-          html += `<div class="memory-item-title">${esc(shortName)} <a href="https://huggingface.co/${esc(m.repo_id)}" target="_blank" rel="noopener" class="cookbook-hf-link">HF \u2197</a></div>`;
+          html += `<div class="memory-item-title">${esc(shortName)}${dlDot} <a href="https://huggingface.co/${esc(m.repo_id)}" target="_blank" rel="noopener" class="cookbook-hf-link">HF \u2197</a></div>`;
           html += `<div class="memory-item-meta" style="font-size:10px;opacity:0.5;margin-top:2px;">${meta.join(' \u00b7 ')}</div>`;
           html += `</div>`;
           html += `</div>`;
