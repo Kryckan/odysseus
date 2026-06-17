@@ -124,26 +124,14 @@ export function _modelCacheCandidates(model) {
   return c.filter(Boolean);
 }
 
-// Trailing tokens that mark a quant/format variant, not a different model. A
-// catalog row is the base name ("gemma-4-26B-A4B-it") while the cache repo is
-// the variant you actually pulled ("unsloth/gemma-4-26B-A4B-it-GGUF"), so we
-// strip these to compare the underlying model.
-const _QUANT_TOKEN = /^(gguf|awq|gptq|exl2|exl3|mlx|fp8|fp16|bf16|f16|f32|int4|int8|w4a16|w8a16|mxfp4|[0-9]+bit|q\d[\w]*|iq\d[\w]*)$/i;
-
-// Normalize an id to its underlying-model key: basename, lowercased, with any
-// trailing quant/format tokens peeled off. Used as a tolerant fallback so a
-// base display name matches its quantized cache repo.
-function _normModelKey(id) {
-  const parts = String(id).split('/').pop().toLowerCase().split(/[-_.]/).filter(Boolean);
-  while (parts.length > 1 && _QUANT_TOKEN.test(parts[parts.length - 1])) parts.pop();
-  return parts.join('-');
-}
-
-// True if any candidate id matches a downloaded model — by full id, by short
-// (basename) form, or by the quant-stripped model key. Keeps the tolerance the
-// old check had ("org/Model" matches a cached "Model") but applies it across
-// every identifier the row carries, and bridges the base-vs-quant gap (a
-// "Model" row matches a cached "Model-GGUF" / "Model-AWQ").
+// True if any candidate id matches a downloaded model — by full id, or by the
+// short (basename) form. Matching the candidate ids (display name + GGUF source
+// repos) rather than just the display name is what makes a GGUF row light up:
+// its gguf_sources repo (e.g. "unsloth/Model-GGUF") exact-matches the cached
+// repo, while a sibling AWQ row (a different repo entirely, no gguf_sources)
+// does NOT — so quant variants stay distinct. Deliberately NO quant-stripping
+// normalization: that conflated GGUF/AWQ/… variants of one base model and
+// over-tagged every sibling as downloaded.
 export function _isCachedModel(candidates) {
   if (!_cachedModelIds || !_cachedModelIds.size) return false;
   const ids = (Array.isArray(candidates) ? candidates : [candidates]).filter(Boolean);
@@ -152,11 +140,9 @@ export function _isCachedModel(candidates) {
     if (_cachedModelIds.has(cand)) return true;
     const short = (cand.split('/').pop() || cand).toLowerCase();
     if (!short) continue;
-    const key = _normModelKey(cand);
     for (const id of _cachedModelIds) {
       if (id === cand) return true;
       if ((id.split('/').pop() || id).toLowerCase() === short) return true;
-      if (key && _normModelKey(id) === key) return true;
     }
   }
   return false;
