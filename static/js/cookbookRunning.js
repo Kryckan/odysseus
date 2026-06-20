@@ -324,6 +324,11 @@ let _detectBackend;
 let _detectToolParser;
 let _detectModelOptimizations;
 let _buildServeCmd;
+// Optional Dashboard refresh hook (cookbookDashboard.js, wired via initRunning).
+// The background monitor calls it so the Dashboard's live rows refresh on the
+// same cycle as the Active tab — no separate poller. Guarded everywhere it's
+// used so the module works even if the hook is never supplied.
+let _dashboardRender = null;
 
 // When a new action is started (download / dependency / serve), this holds the
 // new task's id so the next render collapses every other card and leaves only
@@ -599,6 +604,47 @@ function _processQueue() {
   }
 }
 
+// Recover orphaned "queue-" placeholders. A download interrupted (page
+// close/reload) after _startQueuedDownload flips it to 'running' under its
+// synthetic id, but before the real session id arrives, is left 'running' with
+// no tmux session — the render/reconcile guards skip "queue-" ids, so nothing
+// else corrects it and it blocks the host's queue. A real launch resolves within
+// ~1-2s, so a placeholder still 'running' past the stale window is an orphan:
+// re-queue it and pump. Anything still inside the window may be another tab/device
+// mid-launch, so leave it and re-check once it would go stale (self-reschedule),
+// instead of relying on the background monitor, which can stop when nothing is
+// actively running.
+let _queueRecoverTimer = null;
+const _QUEUE_STALE_LAUNCH_MS = 60000;
+function _recoverStaleQueuePlaceholders() {
+  const now = Date.now();
+  const tasks = _loadTasks();
+  let requeued = false;
+  let nextCheckMs = null;
+  for (const t of tasks) {
+    if (t.type !== 'download' || t.status !== 'running' || !String(t.sessionId || '').startsWith('queue-')) continue;
+    const age = t._launchStartedAt ? now - t._launchStartedAt : Infinity;
+    if (age > _QUEUE_STALE_LAUNCH_MS) {
+      t.status = 'queued';
+      delete t._startLaunched;
+      delete t._launchStartedAt;
+      requeued = true;
+    } else {
+      const remaining = _QUEUE_STALE_LAUNCH_MS - age;
+      nextCheckMs = nextCheckMs == null ? remaining : Math.min(nextCheckMs, remaining);
+    }
+  }
+  if (requeued) {
+    _saveTasks(tasks);
+    _renderRunningTab();
+    _processQueue();
+  }
+  if (nextCheckMs != null) {
+    clearTimeout(_queueRecoverTimer);
+    _queueRecoverTimer = setTimeout(_recoverStaleQueuePlaceholders, nextCheckMs + 500);
+  }
+}
+
 async function _startQueuedDownload(task) {
   if (!task.payload) {
     _updateTask(task.sessionId, { status: 'error', output: 'No payload' });
@@ -616,6 +662,7 @@ async function _startQueuedDownload(task) {
       if (_pt.status === 'running' && _pt._startLaunched) return;  // already being started
       _pt.status = 'running';
       _pt._startLaunched = true;
+      _pt._launchStartedAt = Date.now();
       _saveTasks(_pre);
     }
   }
@@ -1749,6 +1796,27 @@ export async function _launchServeTask(shortName, repo, cmd, fields, hostOverrid
 
 // ── Render Running tab ──
 
+// Drill into the Active tab with one task auto-expanded. The Dashboard calls
+// this to send the user straight to a task's logs/controls instead of
+// re-hosting them. Reuses _soloExpandTaskId — the same "open only this card"
+// mechanism the launch flow already uses — so there's no duplicate render path.
+export function _focusTask(sessionId) {
+  if (!sessionId) return;
+  const body = document.querySelector('#cookbook-modal .cookbook-body');
+  if (!body) return;
+  // The Active tab + its group are created lazily (only when tasks exist), so
+  // render once to make sure they're present before switching to them.
+  _renderRunningTab();
+  const runTab = body.querySelector('.cookbook-tab[data-backend="Running"]');
+  if (runTab) runTab.click();  // activates the Running group via its own handler
+  _soloExpandTaskId = sessionId;
+  _renderRunningTab();
+  setTimeout(() => {
+    const card = body.querySelector(`.cookbook-task[data-task-id="${sessionId}"]`);
+    if (card && card.scrollIntoView) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, 50);
+}
+
 export function _renderRunningTab() {
   // Auto-clear the sidebar notif (the bright-icon highlight) when no tasks
   // are actively running or errored. _showCookbookNotif fires on each task
@@ -1816,7 +1884,12 @@ export function _renderRunningTab() {
     runTab.dataset.backend = 'Running';
     const _errCount = tasks.filter(t => t.status === 'error' || t.status === 'crashed').length;
     runTab.innerHTML = `Active${activeCountHtml}${_errCount ? `<span class="cookbook-tab-error-dot"></span>` : ''}`;
-    tabBar.insertBefore(runTab, tabBar.firstChild);
+    // Sit the dynamic Active tab just before Dependencies (Dashboard · Models ·
+    // Launch · [Active] · Dependencies · Settings) rather than at the very
+    // front — the Dashboard is the landing tab and should stay first.
+    const _depsTab = tabBar.querySelector('.cookbook-tab[data-backend="Dependencies"]');
+    if (_depsTab) tabBar.insertBefore(runTab, _depsTab);
+    else tabBar.appendChild(runTab);
     runTab.addEventListener('click', () => {
       tabBar.querySelectorAll('.cookbook-tab').forEach(t => t.classList.remove('active'));
       runTab.classList.add('active');
@@ -1829,8 +1902,11 @@ export function _renderRunningTab() {
     runTab.innerHTML = tasks.length ? `Active${activeCountHtml}${_errCount2 ? '<span class="cookbook-tab-error-dot"></span>' : ''}` : 'Active';
     if (!hasContent) {
       if (runTab.classList.contains('active')) {
-        const wfTab = tabBar.querySelector('.cookbook-tab[data-backend="Search"]');
-        if (wfTab) wfTab.click();
+        // Fall back to the Dashboard (the landing tab); Search/Models only if
+        // the Dashboard tab somehow isn't present.
+        const fallback = tabBar.querySelector('.cookbook-tab[data-backend="Dashboard"]')
+          || tabBar.querySelector('.cookbook-tab[data-backend="Search"]');
+        if (fallback) fallback.click();
       }
       runTab.remove();
     }
@@ -2529,6 +2605,16 @@ export function _renderRunningTab() {
 
     // Wire reconnect
     el.querySelector('.cookbook-task-action-reconnect').addEventListener('click', () => {
+      // A "queue-" placeholder has no tmux session to reconnect to — the download
+      // failed before its real session id was assigned. Flipping it to 'running'
+      // would strand it (the reconnect guard + reconcile skip never correct it).
+      // Re-queue it and let the queue relaunch it cleanly.
+      if (String(task.sessionId || '').startsWith('queue-')) {
+        _updateTask(task.sessionId, { status: 'queued', _startLaunched: false, _launchStartedAt: null });
+        _renderRunningTab();
+        _processQueue();
+        return;
+      }
       _updateTask(task.sessionId, { status: 'running' });
       el.dataset.status = 'running';
       const badge = el.querySelector('.cookbook-task-status');
@@ -2673,7 +2759,14 @@ export function _renderRunningTab() {
     // responds; without this, the user opens the Running tab and sees
     // only the placeholder ("Launched by scheduled task …") because
     // _reconnectTask never fires for status 'ready'/'loading'/'warming'.
-    if (['running', 'ready', 'loading', 'warming', 'starting'].includes(task.status)) {
+    // Never reconnect a still-queued task: its sessionId is a "queue-" placeholder
+    // with no tmux session behind it. _startQueuedDownload flips a queued task to
+    // 'running' SYNCHRONOUSLY (under the old queue- id) before its POST swaps in
+    // the real session id; without this guard a render in that window starts a
+    // reconnect loop against the placeholder, the has-session probe fails, and the
+    // download gets crash-labeled even though it never launched.
+    if (['running', 'ready', 'loading', 'warming', 'starting'].includes(task.status)
+        && !String(task.sessionId || '').startsWith('queue-')) {
       _reconnectTask(el, task);
     }
   }
@@ -2705,6 +2798,10 @@ export function _renderRunningTab() {
 // ── Reconnect task (polling loop) ──
 
 async function _reconnectTask(el, task) {
+  // Defense-in-depth: a "queue-" placeholder id has no tmux session, so probing
+  // it would always read "dead" and crash-label a download that hasn't launched.
+  // The real session id is swapped in by _startQueuedDownload after its POST.
+  if (!task || String(task.sessionId || '').startsWith('queue-')) return;
   const output = el.querySelector('.cookbook-output-pre');
   const controller = new AbortController();
   el._abort = controller;
@@ -3715,6 +3812,12 @@ async function _pollBackgroundStatus() {
       for (const task of localTasks) {
         const live = statusById.get(task.sessionId);
         if (!live) continue;
+        // A still-queued download has no real tmux session yet — its sessionId is
+        // a synthetic "queue-" placeholder. The backend reports that placeholder as
+        // "stopped" (has-session fails), which the mapping below would wrongly turn
+        // into "crashed". Leave queued tasks alone; _processQueue / _startQueuedDownload
+        // own their lifecycle until a real session id is assigned.
+        if (String(task.sessionId || '').startsWith('queue-')) continue;
         const updates = {};
         // A finished dependency install whose tmux pane is gone is reported
         // "stopped" by the backend (its pip package is never in the HF cache the
@@ -3901,6 +4004,34 @@ async function _pollBackgroundStatus() {
     if (!activeTasks.length && !errorTasks.length) {
       _clearCookbookNotif();
     }
+    // Pump the download queue from the background poll. _processQueue was only
+    // ever called from a rendered task card's reconnect loop, so a download
+    // queued behind one that finishes while the Active tab isn't rendering its
+    // card (modal closed, a different tab) would stall as 'queued' indefinitely.
+    // Advancing it here too closes that gap. Safe + idempotent: it only launches
+    // 'queued' tasks on a non-busy host, and _startQueuedDownload flips status
+    // synchronously to prevent a double launch.
+    // Only ONE tab should pump at a time. Every open tab runs this monitor, and
+    // _startQueuedDownload's synchronous flip only dedupes within a single tab —
+    // two tabs could both read a 'queued' task and both POST /api/model/download
+    // (the backend doesn't dedupe). navigator.locks grants the pump to one tab;
+    // others get null and skip. The flip-to-'running' + save happen synchronously
+    // inside _processQueue before the lock releases, so the next tab sees it busy.
+    try {
+      if (navigator.locks && navigator.locks.request) {
+        await navigator.locks.request('cookbook-download-queue-pump', { ifAvailable: true }, (lock) => {
+          if (lock) _processQueue();
+        });
+      }
+      // No Web Locks (older browser / non-secure context, e.g. http://<lan-ip>):
+      // deliberately do NOT pump here. Without a cross-tab lock, every tab pumping
+      // could double-POST /api/model/download for the same queued task. Skipping
+      // just reverts to the prior behavior — the rendered task card's reconnect
+      // loop still advances the queue — so this never makes things worse.
+    } catch (_) {}
+    // Refresh the Dashboard's live rows on the same cycle (no-op if the
+    // Dashboard tab isn't the visible one — the renderer guards on that).
+    if (_dashboardRender) { try { _dashboardRender(); } catch (_) {} }
   } catch (e) {
     // Silent fail
   }
@@ -3929,6 +4060,7 @@ export function initRunning(shared) {
   _detectToolParser = shared._detectToolParser;
   _detectModelOptimizations = shared._detectModelOptimizations;
   _buildServeCmd = shared._buildServeCmd;
+  _dashboardRender = shared._renderDashboard || null;
 
   // App boot: pull authoritative state from server, then auto-start
   // the background monitor unconditionally. Used to gate on "already
@@ -3940,6 +4072,10 @@ export function initRunning(shared) {
     try {
       await _syncFromServer();
     } catch {}
+    // Recover orphaned "queue-" placeholders left by a reload mid-launch (see
+    // _recoverStaleQueuePlaceholders). Self-reschedules to re-check any still
+    // inside the stale window.
+    try { _recoverStaleQueuePlaceholders(); } catch {}
     _startBackgroundMonitor();
   })();
 }

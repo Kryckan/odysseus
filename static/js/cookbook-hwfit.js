@@ -110,6 +110,44 @@ function _downloadSourceRepo(model, backend) {
   return { repo: model?.quant_repo || model?.name || '', kind: '' };
 }
 
+// Candidate identifiers a catalog row can be cached under. A row exposes a
+// display name (e.g. "gemma-4-26B-A4B-it") AND the real repo ids it downloads
+// from (HF repo_id, a quant-specific repo, GGUF source repos). The downloaded
+// cache is keyed by the repo_id actually on disk, so the old name-only check
+// missed everything whose on-disk repo differed from the display name — which
+// is most GGUF/quant models. Match against ALL identifiers instead.
+export function _modelCacheCandidates(model) {
+  const c = [model?.name, model?.repo_id, model?.quant_repo];
+  if (Array.isArray(model?.gguf_sources)) {
+    for (const s of model.gguf_sources) if (s && s.repo) c.push(s.repo);
+  }
+  return c.filter(Boolean);
+}
+
+// True if any candidate id matches a downloaded model — by full id, or by the
+// short (basename) form. Matching the candidate ids (display name + GGUF source
+// repos) rather than just the display name is what makes a GGUF row light up:
+// its gguf_sources repo (e.g. "unsloth/Model-GGUF") exact-matches the cached
+// repo, while a sibling AWQ row (a different repo entirely, no gguf_sources)
+// does NOT — so quant variants stay distinct. Deliberately NO quant-stripping
+// normalization: that conflated GGUF/AWQ/… variants of one base model and
+// over-tagged every sibling as downloaded.
+export function _isCachedModel(candidates) {
+  if (!_cachedModelIds || !_cachedModelIds.size) return false;
+  const ids = (Array.isArray(candidates) ? candidates : [candidates]).filter(Boolean);
+  for (const raw of ids) {
+    const cand = String(raw);
+    if (_cachedModelIds.has(cand)) return true;
+    const short = (cand.split('/').pop() || cand).toLowerCase();
+    if (!short) continue;
+    for (const id of _cachedModelIds) {
+      if (id === cand) return true;
+      if ((id.split('/').pop() || id).toLowerCase() === short) return true;
+    }
+  }
+  return false;
+}
+
 // Reset GPU-toggle state so the next scan re-renders the RAM/GPU buttons for a
 // (possibly different) server, WITHOUT clearing the markup now — clearing it made
 // the buttons flicker out and back in. The old buttons stay visible until the
@@ -621,16 +659,32 @@ export async function _hwfitFetch(fresh = false) {
         // Exclude stalled (download-shell) entries — a 12 KB README-only
         // folder shouldn't count as "downloaded" in the Scan/Download list.
         _cachedModelIds = new Set((d.models || []).filter(m => m.status !== 'stalled').map(m => m.repo_id));
-        // Re-mark rows if already rendered
-        list.querySelectorAll('.hwfit-row[data-model]').forEach(row => {
-          const name = row.dataset.model;
-          if (_cachedModelIds.has(name) || [..._cachedModelIds].some(id => id.endsWith('/' + name?.split('/').pop()))) {
+        // Re-mark rows if already rendered (list rendered before cache loaded).
+        // Use the same multi-identifier matching as the inline render, reading
+        // the candidate ids stashed on each row.
+        list.querySelectorAll('.hwfit-row[data-cache-ids]').forEach(row => {
+          const cands = (row.dataset.cacheIds || '').split(' ').filter(Boolean);
+          if (_isCachedModel(cands)) {
             const nameEl = row.querySelector('.hwfit-name');
             if (nameEl && !nameEl.querySelector('.hwfit-dl-dot')) {
               nameEl.insertAdjacentHTML('beforeend', '<span class="hwfit-dl-dot" title="Downloaded">\u25CF</span>');
             }
           }
         });
+        // Same for the Trending list \u2014 it loads lazily, so the cache fetch can
+        // resolve before OR after those cards render. The renderer marks them
+        // when the cache is already loaded; this marks them when it isn't yet.
+        const hfList = document.getElementById('cookbook-hf-latest-list');
+        if (hfList) {
+          hfList.querySelectorAll('.cookbook-hf-latest-card[data-repo]').forEach(card => {
+            if (_isCachedModel([card.dataset.repo])) {
+              const titleEl = card.querySelector('.memory-item-title');
+              if (titleEl && !titleEl.querySelector('.hwfit-dl-dot')) {
+                titleEl.insertAdjacentHTML('beforeend', ' <span class="hwfit-dl-dot" title="Already downloaded">\u25CF</span>');
+              }
+            }
+          });
+        }
       }).catch(() => {});
   }
   try {
@@ -1189,8 +1243,11 @@ export function _hwfitRenderList(el, models) {
     const vramLabel = m.required_gb ? m.required_gb.toFixed(1) + 'G' : '?';
     const moeBadge = m.is_moe ? '<span class="hwfit-badge hwfit-moe">MoE</span>' : '';
     const imgBadge = m.is_image_gen ? '<span class="hwfit-badge" style="background:color-mix(in srgb, var(--red) 20%, transparent);color:var(--red);font-size:8px;padding:1px 4px;border-radius:3px;margin-left:4px;">IMG</span>' : '';
-    const dlDot = (_cachedModelIds && (_cachedModelIds.has(m.name) || [..._cachedModelIds].some(id => id === m.name?.split('/').pop()))) ? '<span class="hwfit-dl-dot" title="Downloaded">\u25CF</span>' : '';
-    html += `<div class="hwfit-row" data-model="${esc(m.name)}">`;
+    const _cacheCands = _modelCacheCandidates(m);
+    const dlDot = _isCachedModel(_cacheCands) ? '<span class="hwfit-dl-dot" title="Downloaded">\u25CF</span>' : '';
+    // Stash the candidate ids on the row so the cache-fetch sweep can re-check
+    // (with the same matching) when the list rendered before the cache loaded.
+    html += `<div class="hwfit-row" data-model="${esc(m.name)}" data-cache-ids="${esc(_cacheCands.join(' '))}">`;
     html += `<span class="hwfit-col hwfit-fit" style="color:${fitColor}">${esc(fitLabel)}</span>`;
     // Append quant to the title when it's not already in the repo name. The
     // suffix strips quant-parts the name already contains — e.g. for
