@@ -1755,6 +1755,13 @@ export async function selectSession(id, { keepSidebar = false } = {}) {
       const msgInput = document.getElementById('message');
       if (msgInput) msgInput.focus();
     }
+    // Re-evaluate the endpoint-status banner for the now-active session. Switching
+    // chats fires no model-picked/focus event, but the active endpoint can change
+    // (e.g. from a stopped local model to an online/cloud one), so without this the
+    // previous session's offline/error banner would linger until the ~10s poll.
+    if (window.chatModule && window.chatModule.refreshEndpointBanner) {
+      window.chatModule.refreshEndpointBanner(true);
+    }
   }
 }
 
