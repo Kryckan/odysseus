@@ -837,6 +837,72 @@ def _format_upstream_error(status: int, body: bytes | str, url: str) -> str:
         return f"{provider} is having an outage (HTTP {status})." + (f" {detail}" if detail else "")
     return f"{provider} returned HTTP {status}" + (f": {detail}" if detail else "")
 
+
+# Sent instead of the false "outage" sentence when a local model rejects an
+# image because it was served without its mmproj (vision projector). The
+# frontend keys off the machine-readable ``code`` and ignores unknown fields.
+IMAGE_UNSUPPORTED_CODE = "image_unsupported"
+IMAGE_UNSUPPORTED_MESSAGE = (
+    "This model can't read images here — it was served without its vision "
+    "projector (mmproj). Open the Cookbook to add it, or send text only."
+)
+
+# Narrow, on purpose. The real guards are "the request actually carried an
+# image" and "the endpoint is local" (see _is_image_unsupported_error); this
+# only keeps a generic local 500 (or a bad-format/oversize/CLIP-OOM error,
+# which is a different fix) from being relabeled "no projector".
+_IMAGE_UNSUPPORTED_RE = re.compile(
+    r"mmproj|projector|\bmtmd\b|multimodal|\bclip\b|"
+    r"image input (?:is )?not supported|does not support image|"
+    r"no (?:vision|image) support|cannot (?:read|process) image",
+    re.IGNORECASE,
+)
+
+
+def _request_carried_image(payload: Optional[Dict]) -> bool:
+    """True if any outgoing message content part is an ``image_url``.
+
+    This is the key gate: without it a bad-format / oversize / corrupt-base64
+    error on a text-only request (or on a genuinely broken image we still sent)
+    could be misread as "no mmproj".
+    """
+    try:
+        for m in (payload or {}).get("messages") or []:
+            content = m.get("content") if isinstance(m, dict) else None
+            if isinstance(content, list):
+                for part in content:
+                    if isinstance(part, dict) and part.get("type") == "image_url":
+                        return True
+    except Exception:
+        pass
+    return False
+
+
+def _is_image_unsupported_error(status: int, body: "bytes | str", payload: Optional[Dict], url: str) -> bool:
+    """Detect "image sent to a local model served without its mmproj projector".
+
+    Gated three ways so it cannot swallow unrelated failures: the request must
+    have carried an image, the endpoint must be local/self-hosted, and the
+    response body must match the narrow missing-projector signature.
+    """
+    if status < 400:
+        return False
+    if not _request_carried_image(payload):
+        return False
+    try:
+        from src.model_context import is_local_endpoint
+        if not is_local_endpoint(url):
+            return False
+    except Exception:
+        return False
+    if isinstance(body, bytes):
+        try:
+            body = body.decode("utf-8", errors="replace")
+        except Exception:
+            body = str(body)
+    return bool(_IMAGE_UNSUPPORTED_RE.search(body or ""))
+
+
 # Models that require max_completion_tokens instead of max_tokens
 _MAX_COMPLETION_TOKENS_MODELS = {"o1", "o3", "o4", "gpt-4.5", "gpt-5"}
 
@@ -2053,7 +2119,14 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: fl
             if r.status_code != 200:
                 raw = (await r.aread()).decode(errors="replace")
                 friendly = _format_upstream_error(r.status_code, raw, target_url)
-                yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly, "raw": raw[:500]})}\n\n'
+                _err = {"status": r.status_code, "text": friendly, "raw": raw[:500]}
+                # A local model served without its mmproj projector 4xx/5xx's an
+                # image instead of reading it. Reclassify so the chat shows an
+                # actionable message (and de-bricks) instead of a false "outage".
+                if _is_image_unsupported_error(r.status_code, raw, payload, target_url):
+                    _err["text"] = IMAGE_UNSUPPORTED_MESSAGE
+                    _err["code"] = IMAGE_UNSUPPORTED_CODE
+                yield f'event: error\ndata: {json.dumps(_err)}\n\n'
                 return
 
             async for line in r.aiter_lines():

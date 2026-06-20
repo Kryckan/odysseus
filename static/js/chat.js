@@ -1396,7 +1396,33 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                 const errMsg = json.text || json.error?.message || `Error ${json.status || 'unknown'}`;
                 console.error('Stream error:', errMsg);
                 if (spinner && spinner.element) spinner.destroy();
-                typewriterInto(roundHolder.querySelector('.body'), errMsg);
+                const _errBody = roundHolder.querySelector('.body');
+                typewriterInto(_errBody, errMsg);
+                // Image sent to a local model served without its mmproj vision
+                // projector. Offer Open Cookbook and drop the dead image from the
+                // user bubble. typewriterInto rewrites .body's textContent on a
+                // timer, so the button must be a SIBLING of .body, not a child.
+                if (json.code === 'image_unsupported') {
+                  try {
+                    if (_errBody && !roundHolder.querySelector('.cookbook-inline-action')) {
+                      const _wrap = document.createElement('div');
+                      _wrap.className = 'cookbook-inline-action';
+                      const _btn = document.createElement('button');
+                      _btn.type = 'button';
+                      _btn.textContent = 'Open Cookbook';
+                      _btn.addEventListener('click', () => document.getElementById('tool-cookbook-btn')?.click());
+                      _wrap.appendChild(_btn);
+                      _errBody.insertAdjacentElement('afterend', _wrap);
+                    }
+                  } catch (_e) { /* non-fatal: the message still shows */ }
+                  // The backend already stripped the image from history; remove
+                  // the now-orphaned card from the open transcript (no refetch).
+                  try {
+                    const _ub = document.querySelector('#chat-history .msg-user:last-of-type');
+                    const _aw = _ub && _ub.querySelector('.attach-cards');
+                    if (_aw) _aw.remove();
+                  } catch (_e) { /* non-fatal */ }
+                }
                 break;
               }
               if (json.delta || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'agent_step' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress') {
