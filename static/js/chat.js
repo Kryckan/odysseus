@@ -1544,11 +1544,41 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                 const errMsg = json.text || json.error?.message || `Error ${json.status || 'unknown'}`;
                 console.error('Stream error:', errMsg);
                 if (spinner && spinner.element) spinner.destroy();
-                typewriterInto(roundHolder.querySelector('.body'), errMsg);
+                const _errBody = roundHolder.querySelector('.body');
+                typewriterInto(_errBody, errMsg);
+                const isImgUnsupported = json.code === 'image_unsupported';
+                // Image sent to a local model served without its mmproj vision
+                // projector. Offer Open Cookbook and drop the dead image from the
+                // user bubble. typewriterInto rewrites .body's textContent on a
+                // timer, so the button must be a SIBLING of .body, not a child.
+                if (isImgUnsupported) {
+                  try {
+                    if (_errBody && !roundHolder.querySelector('.cookbook-inline-action')) {
+                      const _wrap = document.createElement('div');
+                      _wrap.className = 'cookbook-inline-action';
+                      const _btn = document.createElement('button');
+                      _btn.type = 'button';
+                      _btn.textContent = 'Open Cookbook';
+                      _btn.addEventListener('click', () => document.getElementById('tool-cookbook-btn')?.click());
+                      _wrap.appendChild(_btn);
+                      _errBody.insertAdjacentElement('afterend', _wrap);
+                    }
+                  } catch (_e) { /* non-fatal: the message still shows */ }
+                  // The backend already stripped the image from history; remove
+                  // the now-orphaned card from the open transcript (no refetch).
+                  try {
+                    const _ubs = document.querySelectorAll('#chat-history .msg-user');
+                    const _ub = _ubs[_ubs.length - 1];
+                    const _aw = _ub && _ub.querySelector('.attach-cards');
+                    if (_aw) _aw.remove();
+                  } catch (_e) { /* non-fatal */ }
+                }
                 // The upstream model server can fail mid-stream with a 5xx while
                 // /api/chat_stream itself returns 200, so the HTTP-status hook
                 // never sees it. Surface it in the endpoint banner from here too.
-                if ((json.status || 0) >= 500 || /\boutage\b|HTTP 5\d\d|server_error/i.test(String(errMsg))) {
+                // Skip for image_unsupported: that's a model capability error,
+                // not an endpoint outage, so a red banner would be misleading.
+                if (!isImgUnsupported && ((json.status || 0) >= 500 || /\boutage\b|HTTP 5\d\d|server_error/i.test(String(errMsg)))) {
                   const _eobUrl = (sessionModule.getCurrentEndpointUrl && sessionModule.getCurrentEndpointUrl()) || '';
                   if (_isLocalEndpointUrl(_eobUrl)) {
                     _eobForced = { mode: 'error', status: (json.status >= 500) ? json.status : 500, url: _eobUrl };

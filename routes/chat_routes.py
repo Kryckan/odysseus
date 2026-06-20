@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from core.models import ChatMessage
 from src.request_models import ChatRequest
-from src.llm_core import llm_call_async, stream_llm, stream_llm_with_fallback
+from src.llm_core import llm_call_async, stream_llm, stream_llm_with_fallback, IMAGE_UNSUPPORTED_CODE
 from src.agent_loop import stream_agent_loop
 from src import agent_runs
 from src.model_context import estimate_tokens
@@ -37,6 +37,7 @@ from routes.chat_helpers import (
     save_assistant_response,
     run_post_response_tasks,
     clean_thinking_for_save,
+    demote_message_to_text,
     _enforce_chat_privileges,
 )
 from src.action_intents import classify_tool_intent as _classify_tool_intent
@@ -47,6 +48,21 @@ logger = logging.getLogger(__name__)
 # Track active streams for partial-save safety net
 _active_streams: Dict[str, dict] = {}
 _IMAGE_MODEL_PREFIXES = ("gpt-image", "dall-e", "chatgpt-image")
+
+
+def _maybe_demote_on_image_error(chunk: str, sess, db_id) -> None:
+    """When an upstream error chunk is the no-mmproj ``image_unsupported``
+    signal, demote the saved user turn to text-only so the image can't replay
+    and brick the chat (this fires for both direct-chat and agent mode — same
+    helper, two call sites). Best-effort: a parse failure just ships the chunk."""
+    if not db_id:
+        return
+    try:
+        _data = chunk.split("data:", 1)[1].strip()
+        if json.loads(_data).get("code") == IMAGE_UNSUPPORTED_CODE:
+            demote_message_to_text(sess, db_id)
+    except Exception:
+        pass
 
 
 def _stream_set(session_id: str, **fields) -> None:
@@ -681,6 +697,22 @@ def setup_chat_routes(
             allow_tool_preprocessing=allow_tool_preprocessing,
         )
 
+        # The user turn (with any image_url parts) is persisted by
+        # build_chat_context BEFORE the stream runs. Capture its DB id so, if a
+        # local no-mmproj model rejects the image, the error path can demote
+        # that exact row to text-only and stop every later message replaying the
+        # dead image (which would re-fail and brick the chat).
+        _user_turn_db_id = None
+        try:
+            if sess.history:
+                _lm = getattr(sess.history[-1], "metadata", None)
+                if _lm is None and isinstance(sess.history[-1], dict):
+                    _lm = sess.history[-1].get("metadata")
+                if isinstance(_lm, dict):
+                    _user_turn_db_id = _lm.get("_db_id")
+        except Exception:
+            _user_turn_db_id = None
+
         _research_flags = {"do": do_research}  # Mutable container for generator scope
 
         # Query active document — prefer explicit ID from frontend, fall back to session lookup
@@ -1177,6 +1209,7 @@ def setup_chat_routes(
                                 yield chunk
                         elif chunk.startswith("event: error"):
                             logger.warning(f"Stream error for {sess.model} on {sess.endpoint_url}: {chunk!r}")
+                            _maybe_demote_on_image_error(chunk, sess, _user_turn_db_id)
                             yield chunk
                         elif chunk.startswith("event: "):
                             yield chunk
@@ -1330,6 +1363,8 @@ def setup_chat_routes(
                             except json.JSONDecodeError:
                                 yield chunk
                         elif chunk.startswith("event: "):
+                            if chunk.startswith("event: error"):
+                                _maybe_demote_on_image_error(chunk, sess, _user_turn_db_id)
                             yield chunk
                         elif chunk == "data: [DONE]\n\n":
                             if full_response:

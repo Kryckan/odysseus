@@ -13102,6 +13102,21 @@ mark.doc-find-mark.current {
   white-space: nowrap;
 }
 .endpoint-offline-banner button:hover { border-color: var(--fg); }
+/* Inline action under an error message (e.g. "Open Cookbook" when a model was
+   served without its mmproj projector). Button look mirrors the
+   .import-prompt-banner button so it reads as the same house-style action. */
+.cookbook-inline-action { margin-top: 8px; }
+.cookbook-inline-action button {
+  padding: 3px 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: none;
+  color: var(--fg);
+  cursor: pointer;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.cookbook-inline-action button:hover { border-color: var(--fg); }
 .doc-selection-overlay {
   position: absolute;
   background: color-mix(in srgb, var(--red) 10%, transparent);

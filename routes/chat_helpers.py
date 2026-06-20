@@ -351,6 +351,102 @@ def add_user_message(sess, chat_handler, preprocessed: PreprocessedMessage, inco
         chat_handler.update_session_name_if_needed(sess, preprocessed.text_for_context)
 
 
+def _strip_image_parts(content):
+    """Return (new_content, changed) with every image_url part removed.
+
+    Collapses to a bare string when a single text part is left, matching how a
+    plain text turn is stored; otherwise keeps the trimmed list. Non-list
+    content is returned unchanged.
+    """
+    if not isinstance(content, list):
+        return content, False
+    kept = [p for p in content if not (isinstance(p, dict) and p.get("type") == "image_url")]
+    if len(kept) == len(content):
+        return content, False
+    texts = [p for p in kept if isinstance(p, dict) and p.get("type") == "text"]
+    if len(kept) == 1 and len(texts) == 1:
+        return texts[0].get("text", ""), True
+    return kept, True
+
+
+def demote_message_to_text(sess, db_id) -> bool:
+    """Strip the image from a single saved user turn, in BOTH the DB row and the
+    in-memory history, identified by its ``_db_id``.
+
+    A vision-capable model served without its mmproj projector can't read an
+    image, but the multimodal turn is persisted *before* the request runs — so
+    without this, every later message replays the image and re-fails and the
+    chat is bricked. Demoting the turn to text-only breaks that loop.
+
+    Mirrors the DB+memory edit pattern in routes/history_routes.py:edit_message
+    (filter the row by both id AND session_id; update content AND meta_data).
+    Strips ``attachments`` from metadata too — the renderer draws thumbnail
+    cards from there and a reload/restart would otherwise resurrect the image.
+    Best-effort: logs and swallows failures so a demotion error never crashes
+    the stream. Returns True if anything changed.
+    """
+    if not db_id:
+        return False
+    changed = False
+
+    try:
+        from core.database import ChatMessage as DbChatMessage
+        db = SessionLocal()
+        try:
+            row = db.query(DbChatMessage).filter(
+                DbChatMessage.id == db_id,
+                DbChatMessage.session_id == sess.id,
+            ).first()
+            if row is not None:
+                row_changed = False
+                try:
+                    stored = json.loads(row.content)
+                except (json.JSONDecodeError, ValueError, TypeError):
+                    stored = row.content
+                new_content, c = _strip_image_parts(stored)
+                if c:
+                    row.content = json.dumps(new_content) if isinstance(new_content, list) else new_content
+                    row_changed = True
+                meta = {}
+                if row.meta_data:
+                    try: meta = json.loads(row.meta_data)
+                    except (json.JSONDecodeError, ValueError): meta = {}
+                if isinstance(meta, dict) and meta.pop("attachments", None) is not None:
+                    row.meta_data = json.dumps(meta)
+                    row_changed = True
+                if row_changed:
+                    db.commit()
+                    changed = True
+        finally:
+            db.close()
+    except Exception as e:
+        logger.warning(f"demote_message_to_text: DB strip failed for {db_id}: {e}")
+
+    try:
+        for hmsg in sess.history:
+            hmeta = hmsg.metadata if isinstance(hmsg, ChatMessage) else (hmsg.get("metadata") if isinstance(hmsg, dict) else None)
+            if not (isinstance(hmeta, dict) and hmeta.get("_db_id") == db_id):
+                continue
+            cur = hmsg.content if isinstance(hmsg, ChatMessage) else hmsg.get("content")
+            new_content, c = _strip_image_parts(cur)
+            if isinstance(hmsg, ChatMessage):
+                if c:
+                    hmsg.content = new_content
+                if isinstance(hmsg.metadata, dict):
+                    hmsg.metadata.pop("attachments", None)
+            elif isinstance(hmsg, dict):
+                if c:
+                    hmsg["content"] = new_content
+                if isinstance(hmsg.get("metadata"), dict):
+                    hmsg["metadata"].pop("attachments", None)
+            changed = changed or c
+            break
+    except Exception as e:
+        logger.warning(f"demote_message_to_text: memory strip failed for {db_id}: {e}")
+
+    return changed
+
+
 def fire_message_event(request, webhook_manager, session_id: str, sess, message: str, compare_mode: bool = False):
     """Fire webhook and event_bus events for a new user message."""
     if webhook_manager and not compare_mode:
