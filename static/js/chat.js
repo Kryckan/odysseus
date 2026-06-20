@@ -1418,7 +1418,8 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                   // The backend already stripped the image from history; remove
                   // the now-orphaned card from the open transcript (no refetch).
                   try {
-                    const _ub = document.querySelector('#chat-history .msg-user:last-of-type');
+                    const _ubs = document.querySelectorAll('#chat-history .msg-user');
+                    const _ub = _ubs[_ubs.length - 1];
                     const _aw = _ub && _ub.querySelector('.attach-cards');
                     if (_aw) _aw.remove();
                   } catch (_e) { /* non-fatal */ }

@@ -852,7 +852,7 @@ IMAGE_UNSUPPORTED_MESSAGE = (
 # only keeps a generic local 500 (or a bad-format/oversize/CLIP-OOM error,
 # which is a different fix) from being relabeled "no projector".
 _IMAGE_UNSUPPORTED_RE = re.compile(
-    r"mmproj|projector|\bmtmd\b|multimodal|\bclip\b|"
+    r"mmproj|projector|\bmtmd\b|multimodal|"
     r"image input (?:is )?not supported|does not support image|"
     r"no (?:vision|image) support|cannot (?:read|process) image",
     re.IGNORECASE,
